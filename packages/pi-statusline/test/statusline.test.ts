@@ -353,6 +353,8 @@ test("each disabled element removes exactly its segment, never a stray separator
 		// custom-item render tests cover the segment itself.
 		showCustomItems: full,
 		showWorktrees: ["gpt-5.6-sol | pi-extensions:main | 40k/1.0m | \uec81 80", "session-id"],
+		// Changes how PR state is fetched, never what renders.
+		prEventStreams: full,
 		showSessionId: [
 			"gpt-5.6-sol | pi-extensions:main | 40k/1.0m | \uec81 80",
 			"⑂ infrastructure:fix/alerts #9",

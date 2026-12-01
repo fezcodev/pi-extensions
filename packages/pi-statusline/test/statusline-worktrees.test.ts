@@ -12,6 +12,7 @@ import {
 	isPullRequestAction,
 	PR_ABSENT_INTERVAL_MS,
 	PR_DORMANT_AFTER_MS,
+	PR_EVENT_SETTLE_MS,
 	PR_FAILURE_INTERVAL_MS,
 	PR_IDLE_AFTER_MS,
 	PR_IDLE_INTERVAL_MS,
@@ -25,6 +26,8 @@ import {
 	PR_POLL_TICK_MS,
 	PR_RATE_LIMIT_BACKOFF_MS,
 	PR_SETTLED_INTERVAL_MS,
+	PR_STREAMED_PENDING_INTERVAL_MS,
+	PR_STREAMED_SETTLED_INTERVAL_MS,
 	PR_UNPUBLISHED_INTERVAL_MS,
 	PR_UNSUPPORTED_RETRY_MS,
 	parseGitStatus,
@@ -922,4 +925,144 @@ test("a local commit on a reused branch name re-selects from the held answer wit
 	assert.equal(github.calls.length, 1, "nothing new to ask GitHub");
 	assert.equal(tracker.getWorktrees()[0]?.branch, "feature/statusline", "new work on the old name is visible again");
 	assert.equal(tracker.getWorktrees()[0]?.pr, undefined);
+});
+
+/** An event source the test drives: which PRs are live, and when they report a change. */
+function fakeEventSource() {
+	const state = {
+		watched: [] as string[],
+		live: new Set<string>(),
+		disposed: false,
+		emit: (_url: string, _kind: "connected" | "event") => {},
+	};
+	const factory = (options: { onEvent: (url: string, kind: "connected" | "event") => void }) => {
+		state.emit = options.onEvent;
+		return {
+			watch: (urls: readonly string[]) => {
+				state.watched = [...urls];
+			},
+			isLive: (url: string) => state.live.has(url),
+			dispose: () => {
+				state.disposed = true;
+			},
+		};
+	};
+	return { state, factory };
+}
+
+test("a streamed PR is looked up on its events and otherwise polled only as a safety net", async (t) => {
+	const fixture = await fixtureWorktree();
+	t.after(() => rm(fixture.root, { recursive: true, force: true }));
+	let now = 1_000_000;
+	const prs = new Map<string, FakeNode[]>([["feature/statusline", [{ number: 10, state: "OPEN", rollup: "SUCCESS" }]]]);
+	const github = fakeGitHub(prs);
+	const events = fakeEventSource();
+	const url = "https://github.com/hank-warren/pi-extensions/pull/10";
+	const tracker = new SessionWorktreeTracker({
+		worktreeRoot: join(fixture.root, "home", "repos", "worktrees"),
+		home: join(fixture.root, "home"),
+		cacheDir: join(fixture.root, "cache"),
+		now: () => now,
+		eventStreams: events.factory,
+		exec: async (command, args) =>
+			command === "git"
+				? { stdout: gitStatusOutput("feature/statusline"), stderr: "", code: 0, killed: false, truncated: false }
+				: github.respond(args),
+	});
+	t.after(() => tracker.dispose());
+
+	await tracker.observeToolInput("read", { path: join(fixture.path, "README.md") });
+	assert.equal(github.calls.length, 1);
+	assert.deepEqual(events.state.watched, [url], "the open PR is handed to the event source");
+
+	// Without a live stream the settled cadence is unchanged.
+	now += PR_SETTLED_INTERVAL_MS;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 2);
+
+	events.state.live.add(url);
+	now += PR_SETTLED_INTERVAL_MS;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 2, "a live stream replaces the settled poll");
+
+	// A push lands: the event is acted on once it has settled.
+	prs.set("feature/statusline", [{ number: 10, state: "OPEN", rollup: "PENDING", headRefOid: NEXT_OID }]);
+	events.state.emit(url, "event");
+	events.state.emit(url, "event");
+	now += PR_EVENT_SETTLE_MS - 1;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 2);
+	now += 1;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 3, "a burst of events costs one lookup");
+	assert.equal(tracker.getWorktrees()[0]?.prChecks, "pending");
+
+	// Running checks are polled only for commit statuses, which send no events.
+	now += PR_PENDING_INTERVAL_MS;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 3);
+	now += PR_STREAMED_PENDING_INTERVAL_MS - PR_PENDING_INTERVAL_MS;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 4);
+
+	// The stream drops: the fast pending poll takes over at once.
+	events.state.live.delete(url);
+	now += PR_PENDING_INTERVAL_MS;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 5);
+
+	// It reconnects and catches up; then the PR merges and stops being streamed.
+	events.state.live.add(url);
+	events.state.emit(url, "connected");
+	now += PR_EVENT_SETTLE_MS;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 6, "a reconnect catches up on anything missed");
+	prs.set("feature/statusline", [{ number: 10, state: "MERGED", headRefOid: NEXT_OID }]);
+	events.state.emit(url, "event");
+	now += PR_EVENT_SETTLE_MS;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 7);
+	assert.deepEqual(tracker.getWorktrees(), []);
+	assert.deepEqual(events.state.watched, [], "a merged PR's stream is closed");
+
+	now += PR_STREAMED_SETTLED_INTERVAL_MS;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, 7);
+	tracker.dispose();
+	assert.ok(events.state.disposed);
+});
+
+test("streams close while a session is dormant and reopen with its next tool call", async (t) => {
+	const fixture = await fixtureWorktree();
+	t.after(() => rm(fixture.root, { recursive: true, force: true }));
+	let now = 1_000_000;
+	const github = fakeGitHub(new Map([["feature/statusline", [{ number: 10, state: "OPEN", rollup: "SUCCESS" }]]]));
+	const events = fakeEventSource();
+	const tracker = new SessionWorktreeTracker({
+		worktreeRoot: join(fixture.root, "home", "repos", "worktrees"),
+		home: join(fixture.root, "home"),
+		cacheDir: join(fixture.root, "cache"),
+		now: () => now,
+		eventStreams: events.factory,
+		exec: async (command, args) =>
+			command === "git"
+				? { stdout: gitStatusOutput("feature/statusline"), stderr: "", code: 0, killed: false, truncated: false }
+				: github.respond(args),
+	});
+	t.after(() => tracker.dispose());
+
+	await tracker.observeToolInput("read", { path: join(fixture.path, "README.md") });
+	assert.equal(events.state.watched.length, 1);
+	now += PR_DORMANT_AFTER_MS;
+	await tracker.pollPullRequests();
+	assert.deepEqual(events.state.watched, []);
+	// An event racing the close changes nothing while dormant.
+	events.state.emit("https://github.com/hank-warren/pi-extensions/pull/10", "event");
+	now += PR_EVENT_SETTLE_MS;
+	const calls = github.calls.length;
+	await tracker.pollPullRequests();
+	assert.equal(github.calls.length, calls);
+
+	await tracker.refresh();
+	assert.equal(events.state.watched.length, 1);
 });

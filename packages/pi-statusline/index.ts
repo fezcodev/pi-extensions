@@ -21,6 +21,7 @@ import {
 	CustomItemsTracker,
 } from "./custom.ts";
 import { buildCustomItemSetupPrompt } from "./custom-setup.ts";
+import { PullRequestEventStreams } from "./pr-events.ts";
 import { FullRedrawScheduler } from "./redraw.ts";
 import {
 	applySettingChange,
@@ -449,11 +450,16 @@ export default function statuslineExtension(pi: ExtensionAPI): void {
 		if (settings.showCustomItems) customItems.refresh();
 		// A hidden worktree line must not pay for git/gh polling.
 		if (!settings.showWorktrees) return;
+		const exec: ExtensionAPI["exec"] = (command, args, options) => pi.exec(command, args, options);
 		const next = new SessionWorktreeTracker({
-			exec: (command, args, options) => pi.exec(command, args, options),
+			exec,
 			worktreeRoot: settings.worktreeRoot,
 			home,
 			onChange: () => requestRender?.(),
+			// Only the TUI polls on a timer; elsewhere a stream would hold a connection nothing reads.
+			...(settings.prEventStreams && ctx.mode === "tui"
+				? { eventStreams: (options) => new PullRequestEventStreams({ exec, ...options }) }
+				: {}),
 		});
 		tracker = next;
 		if (ctx.mode === "tui") next.start();
@@ -482,7 +488,12 @@ export default function statuslineExtension(pi: ExtensionAPI): void {
 		if (!next.showWorktrees) {
 			tracker?.dispose();
 			tracker = undefined;
-		} else if (!previous.showWorktrees || !tracker || previous.worktreeRoot !== next.worktreeRoot) {
+		} else if (
+			!previous.showWorktrees ||
+			!tracker ||
+			previous.worktreeRoot !== next.worktreeRoot ||
+			previous.prEventStreams !== next.prEventStreams
+		) {
 			resetTracker(ctx);
 		}
 		if (next.showUsage && !previous.showUsage) {
