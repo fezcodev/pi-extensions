@@ -190,6 +190,7 @@ printf '{"defaultTools":["+codemode"]}\n' > "$PI_CODING_AGENT_DIR/settings.json"
 In the canary terminal, with that directory exported:
 
 ```bash
+export PI_AUTO_PERMISSIONS_CONFIG="$PI_CODING_AGENT_DIR/pi-auto-permissions/config.json"
 unset PI_MULTI_LOGIN_CONFIG PI_STASH_CONFIG PI_AGENTS_CONFIG PI_SUBAGENT_CHILD PI_SUBAGENT_RUN_ID PI_SUBAGENT_DEPTH PI_AGENTS_CHILD
 pi -e . --model cpa/gpt-5.6-luna
 ```
@@ -198,7 +199,7 @@ Every line is load-bearing:
 
 - **A scratch agent dir.** Settings, sessions, and every extension's config and sidecar files resolve under `PI_CODING_AGENT_DIR`, so nothing the canary does can write `~/.pi/agent`. Nothing is installed in it, so Pi discovers no packages and `-ne` is unnecessary — it would also drop Pi's built-in extensions, codemode among them, which a real session has.
 - **No config overrides.** `PI_MULTI_LOGIN_CONFIG`, `PI_STASH_CONFIG` and `PI_AGENTS_CONFIG` name a config file directly and win over the agent dir, so one left pointing at a live file makes the canary read and write it. `PI_SUBAGENT_*` make extensions behave as a subagent, and are still set in a shell a pi-agents child runs; `PI_AGENTS_CHILD` starts pi-agents as a child. Configure an extension the canary needs inside the scratch dir instead. A Herdr Core terminal starts from the login environment, which normally sets none of these; the `unset` covers any other shell.
-- **Auto Permissions stays on.** The canary is a real agent running real commands, so it runs under the same reviewer and policy as a live session: copy them into the scratch dir as above, and never unset or override the `PI_AUTO_PERMISSIONS_*` variables to get it started. Hank's policy refuses to launch an unreviewed agent, and the review loop is itself on the surface a canary exercises (state 2 below).
+- **Auto Permissions stays on.** The canary is a real agent running real commands, so it runs under the same reviewer and policy as a live session: copy them into the scratch dir as above, and never unset the `PI_AUTO_PERMISSIONS_*` variables to get it started. `PI_AUTO_PERMISSIONS_CONFIG` wins over the agent dir, so one inherited from a live shell would make the canary use the live config and write its sidecars beside it. Point it at the scratch copy instead, as the block above does. Hank's policy refuses to launch an unreviewed agent, and the review loop is itself on the surface a canary exercises (state 2 below).
 - **Models always come from CLIProxyAPI**, which takes two things. The `pi-cliproxyapi-provider` extension: `-e .` loads it along with every other package in the checkout, so a canary that loads a single package adds `-e ./packages/pi-cliproxyapi-provider` or has no models. And its credential and connection config: the `cpa` entry of `auth.json` (the key is the provider's configured `providerName`) and `pi-cliproxyapi-provider/config.json`. **Never copy the whole `auth.json`.** Its other entries are OAuth logins, and a refresh inside the canary can rotate a refresh token the live copy still holds, logging the live session out. If the change under test really needs a native provider, `/login` to it inside the canary.
 - **`defaultTools`** mirrors the live setting, so codemode is active as in a real session.
 
@@ -227,7 +228,7 @@ Child terminals are headless, so a canary never takes Hank's focus; he can watch
 
 ```bash
 # launch: one shell line, so the login PATH (and its Node) survives and only the scratch dir is added
-hc run --bg --name canary --cwd "$PWD" "export PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR; unset PI_MULTI_LOGIN_CONFIG PI_STASH_CONFIG PI_AGENTS_CONFIG PI_SUBAGENT_CHILD PI_SUBAGENT_RUN_ID PI_SUBAGENT_DEPTH PI_AGENTS_CHILD; exec pi -e . --model cpa/gpt-5.6-luna"
+hc run --bg --name canary --cwd "$PWD" "export PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR PI_AUTO_PERMISSIONS_CONFIG=$PI_CODING_AGENT_DIR/pi-auto-permissions/config.json; unset PI_MULTI_LOGIN_CONFIG PI_STASH_CONFIG PI_AGENTS_CONFIG PI_SUBAGENT_CHILD PI_SUBAGENT_RUN_ID PI_SUBAGENT_DEPTH PI_AGENTS_CHILD; exec pi -e . --model cpa/gpt-5.6-luna"
 hc send canary 'summarize README.md'   # a prompt: pasted, then Enter
 hc wait canary                         # until the turn ends; never sleep-poll
 hc keys canary / p l a n enter         # slash commands and menus: typed key by key
