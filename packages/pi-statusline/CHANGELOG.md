@@ -1,5 +1,15 @@
 # @hank-warren/pi-statusline
 
+## 0.14.0
+
+### Minor Changes
+
+- Follow open PRs over GitHub Event Streams instead of polling them, for accounts GitHub has admitted to the Event Streams preview.
+
+  Each TUI session opens one Server-Sent Events stream per open PR on the worktree line (up to 20), subscribed to pushes, finished check suites and merge/close changes. An event triggers the usual lookup 2 s later, so CI results and merges show up within seconds, and a burst of events costs one lookup. While a stream is live, polling backs off to a safety net: 15 min for a settled PR, and 2 min while checks run, because commit statuses send no events.
+
+  Accounts without access keep polling exactly as before. The first "not enabled for this account" refusal records that in `~/.pi/agent/statusline-prs/events.json`, and every session on the host polls for six hours before asking again. Turn it off with the new **PR event streams** row in `/statusline`, or `"prEventStreams": false` in `statusline-settings.json`.
+
 ## 0.13.1
 
 ### Patch Changes
