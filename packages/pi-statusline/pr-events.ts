@@ -105,12 +105,17 @@ type ListenResult =
 	| { kind: "reconnect"; healthy: boolean; retryAfterMs?: number }
 	| { kind: "unauthorized" }
 	| { kind: "unavailable" }
+	| { kind: "refused" }
 	| { kind: "failed"; healthy: boolean; retryAfterMs?: number };
+
+// GitHub's wording for an account not admitted to the preview. Any other 403 (SSO, a secondary
+// rate limit, one repository the token cannot see) is about this PR, not the account.
+const NOT_ENABLED = /not enabled for this account/i;
 
 /** Sorts a failed `gh api -X POST /event-subscriptions` by its HTTP status. */
 export function classifySubscribeFailure(output: string): "unavailable" | "refused" | "failed" {
-	if (/\bHTTP 403\b|not enabled for this account/i.test(output)) return "unavailable";
-	if (/\bHTTP 40[14]\b|\bHTTP 422\b/.test(output)) return "refused";
+	if (NOT_ENABLED.test(output)) return "unavailable";
+	if (/\bHTTP 40[134]\b|\bHTTP 422\b/.test(output)) return "refused";
 	return "failed";
 }
 
@@ -203,10 +208,12 @@ export class PullRequestEventStreams implements PullRequestEventSource {
 			if (this.streams.has(url)) continue;
 			const stream: Stream = { controller: new AbortController(), live: false };
 			this.streams.set(url, stream);
-			this.run(url, stream).finally(() => {
-				stream.live = false;
-				if (this.streams.get(url) === stream) this.streams.delete(url);
-			});
+			this.run(url, stream)
+				.catch(() => {})
+				.finally(() => {
+					stream.live = false;
+					if (this.streams.get(url) === stream) this.streams.delete(url);
+				});
 		}
 	}
 
@@ -256,6 +263,10 @@ export class PullRequestEventStreams implements PullRequestEventSource {
 			const result = await this.listen(url, stream, subscription.eventsUrl, signal);
 			if (signal.aborted) return;
 			if (result.kind === "unavailable") return this.markUnavailable();
+			if (result.kind === "refused") {
+				await pause(EVENT_REFUSED_RETRY_MS);
+				continue;
+			}
 			if (result.kind === "unauthorized") {
 				// A rotated gh token: re-read it once, then treat a second refusal as an outage.
 				this.token = undefined;
@@ -323,7 +334,10 @@ export class PullRequestEventStreams implements PullRequestEventSource {
 				signal: connection.signal,
 			});
 			if (response.status === 401) return { kind: "unauthorized" };
-			if (response.status === 403) return { kind: "unavailable" };
+			if (response.status === 403) {
+				const body = await response.text().catch(() => "");
+				return NOT_ENABLED.test(body) ? { kind: "unavailable" } : { kind: "refused" };
+			}
 			if (response.status === 404) return { kind: "resubscribe", healthy: false };
 			if (response.status !== 200 || !response.body) {
 				const retryAfter = retryAfterMs(response);

@@ -6,6 +6,7 @@ import test from "node:test";
 import {
 	classifySubscribeFailure,
 	EVENT_MAX_STREAMS,
+	EVENT_REFUSED_RETRY_MS,
 	type FetchLike,
 	isStreamablePullRequestUrl,
 	PR_EVENT_TYPES,
@@ -79,6 +80,7 @@ function fakeServer() {
 	const statuses: number[] = [];
 	const fetch: FetchLike = async (url, init) => {
 		const status = statuses.shift() ?? 200;
+		if (status === 403) return new Response('{"message":"You have exceeded a secondary rate limit"}', { status });
 		if (status !== 200) return new Response("{}", { status });
 		let controller!: ReadableStreamDefaultController<Uint8Array>;
 		const body = new ReadableStream<Uint8Array>({
@@ -148,6 +150,11 @@ test("only github.com pull request URLs are streamed, and only to GitHub's API h
 
 test("subscription failures separate a waitlisted account from a refused PR and an outage", () => {
 	assert.equal(classifySubscribeFailure("gh: Event subscriptions are not enabled for this account (HTTP 403)"), "unavailable");
+	assert.equal(
+		classifySubscribeFailure("gh: Resource protected by organization SAML enforcement (HTTP 403)"),
+		"refused",
+		"a 403 about one PR's repository never switches streams off for the host",
+	);
 	assert.equal(classifySubscribeFailure("gh: Subscription limit exceeded (HTTP 422)"), "refused");
 	assert.equal(classifySubscribeFailure("gh: Not Found (HTTP 404)"), "refused");
 	assert.equal(classifySubscribeFailure("gh: Service Unavailable (HTTP 503)"), "failed");
@@ -242,6 +249,31 @@ test("an account without Event Streams falls back to polling, host-wide, after o
 	await new Promise((resolve) => setTimeout(resolve, 20));
 	assert.equal(gh.subscribes.length, refused, "a sibling never asks either");
 	assert.equal(server.connections.length, 0);
+});
+
+test("a 403 on one stream rests that PR without switching streams off for the host", async (t) => {
+	const cacheDir = await mkdtemp(join(tmpdir(), "pi-statusline-events-"));
+	t.after(() => rm(cacheDir, { recursive: true, force: true }));
+	const gh = fakeGh();
+	const server = fakeServer();
+	const rests: number[] = [];
+	const instance = new PullRequestEventStreams({
+		exec: gh.exec,
+		fetch: server.fetch,
+		cacheDir,
+		onEvent: () => {},
+		random: () => 0.5,
+		sleep: async (ms) => {
+			rests.push(ms);
+		},
+	});
+	t.after(() => instance.dispose());
+
+	server.statuses.push(403);
+	instance.watch([PR_URL]);
+	await eventually(() => instance.isLive(PR_URL));
+	assert.deepEqual(rests, [EVENT_REFUSED_RETRY_MS]);
+	await assert.rejects(readFile(join(cacheDir, "events.json"), "utf8"), "no host-wide marker is written");
 });
 
 test("one process streams at most EVENT_MAX_STREAMS PRs", async (t) => {
