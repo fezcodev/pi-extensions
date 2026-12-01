@@ -176,26 +176,33 @@ Shared fakes live in `test/support/mock-pi.ts` — `createMockPi`, `createMockCo
 
 Unit tests here mock `ExtensionAPI`, so they pin what the extension *asks* Pi to do, never what Pi *does*. Every bug that shipped from this repo lived in that gap: a re-sent message that silently never dispatched, a poke Pi refused because the session was busy, a consumer fixture invented rather than transcribed. **Run the extension in a real session before releasing anything that touches session lifecycle, message delivery, or another extension's entries.**
 
-**Set it up the same way every time**, from the worktree under test, in a shell that exists only for the canary (a Herdr pane, or a terminal you close afterwards) — the block exports and unsets for the rest of that shell's life:
+**Set it up the same way every time.** Build the scratch agent dir from your own shell, then run Pi from the worktree under test in a terminal that exists only for the canary (see "Driving the canary with Herdr Core" below):
 
 ```bash
 export PI_CODING_AGENT_DIR=$(mktemp -d) && chmod 700 "$PI_CODING_AGENT_DIR"
-unset PI_AUTO_PERMISSIONS_CONFIG PI_AUTO_PERMISSIONS_UNATTENDED PI_AUTO_PERMISSIONS_APPROVERS PI_MULTI_LOGIN_CONFIG PI_STASH_CONFIG PI_AGENTS_CONFIG PI_SUBAGENT_CHILD PI_SUBAGENT_RUN_ID PI_SUBAGENT_DEPTH PI_AGENTS_CHILD
-jq '{cpa}' ~/.pi/agent/auth.json > "$PI_CODING_AGENT_DIR/auth.json"
-mkdir -p "$PI_CODING_AGENT_DIR/pi-cliproxyapi-provider"
+jq '{cpa}' ~/.pi/agent/auth.json > "$PI_CODING_AGENT_DIR/auth.json" && chmod 600 "$PI_CODING_AGENT_DIR/auth.json"
+mkdir -p "$PI_CODING_AGENT_DIR/pi-cliproxyapi-provider" "$PI_CODING_AGENT_DIR/pi-auto-permissions"
 cp ~/.pi/agent/pi-cliproxyapi-provider/config.json "$PI_CODING_AGENT_DIR/pi-cliproxyapi-provider/"
+cp ~/.pi/agent/pi-auto-permissions/{config.json,POLICY.md,system-prompt.md} "$PI_CODING_AGENT_DIR/pi-auto-permissions/"
 printf '{"defaultTools":["+codemode"]}\n' > "$PI_CODING_AGENT_DIR/settings.json"
+```
+
+In the canary terminal, with that directory exported:
+
+```bash
+unset PI_MULTI_LOGIN_CONFIG PI_STASH_CONFIG PI_AGENTS_CONFIG PI_SUBAGENT_CHILD PI_SUBAGENT_RUN_ID PI_SUBAGENT_DEPTH PI_AGENTS_CHILD
 pi -e . --model cpa/gpt-5.6-luna
 ```
 
 Every line is load-bearing:
 
 - **A scratch agent dir.** Settings, sessions, and every extension's config and sidecar files resolve under `PI_CODING_AGENT_DIR`, so nothing the canary does can write `~/.pi/agent`. Nothing is installed in it, so Pi discovers no packages and `-ne` is unnecessary — it would also drop Pi's built-in extensions, codemode among them, which a real session has.
-- **No config overrides.** `PI_AUTO_PERMISSIONS_CONFIG`, `PI_MULTI_LOGIN_CONFIG`, `PI_STASH_CONFIG` and `PI_AGENTS_CONFIG` name a config file directly and win over the agent dir, so one left pointing at a live file makes the canary read and write it. `PI_SUBAGENT_*` make extensions behave as a subagent, and are still set in a shell a pi-agents child runs; `PI_AUTO_PERMISSIONS_UNATTENDED` makes Auto Permissions block instead of prompting; `PI_AGENTS_CHILD` starts pi-agents as a child. Configure an extension the canary needs inside the scratch dir instead, e.g. `$PI_CODING_AGENT_DIR/pi-auto-permissions/config.json`.
+- **No config overrides.** `PI_MULTI_LOGIN_CONFIG`, `PI_STASH_CONFIG` and `PI_AGENTS_CONFIG` name a config file directly and win over the agent dir, so one left pointing at a live file makes the canary read and write it. `PI_SUBAGENT_*` make extensions behave as a subagent, and are still set in a shell a pi-agents child runs; `PI_AGENTS_CHILD` starts pi-agents as a child. Configure an extension the canary needs inside the scratch dir instead. A Herdr Core terminal starts from the login environment, which normally sets none of these; the `unset` covers any other shell.
+- **Auto Permissions stays on.** The canary is a real agent running real commands, so it runs under the same reviewer and policy as a live session: copy them into the scratch dir as above, and never unset or override the `PI_AUTO_PERMISSIONS_*` variables to get it started. Hank's policy refuses to launch an unreviewed agent, and the review loop is itself on the surface a canary exercises (state 2 below).
 - **Models always come from CLIProxyAPI**, which takes two things. The `pi-cliproxyapi-provider` extension: `-e .` loads it along with every other package in the checkout, so a canary that loads a single package adds `-e ./packages/pi-cliproxyapi-provider` or has no models. And its credential and connection config: the `cpa` entry of `auth.json` (the key is the provider's configured `providerName`) and `pi-cliproxyapi-provider/config.json`. **Never copy the whole `auth.json`.** Its other entries are OAuth logins, and a refresh inside the canary can rotate a refresh token the live copy still holds, logging the live session out. If the change under test really needs a native provider, `/login` to it inside the canary.
 - **`defaultTools`** mirrors the live setting, so codemode is active as in a real session.
 
-`pi -e . --list-models cpa` in the same shell is the quick check that the provider loaded. A restart within one canary (`ctrl+d`, then the same `pi` line, plus `--continue` to resume) reuses the directory, which is why the block exports instead of prefixing the command. **`rm -rf "$PI_CODING_AGENT_DIR"` when the canary ends:** it holds a copy of a real credential.
+`pi -e . --list-models cpa` with the same environment is the quick check that the provider loaded. A restart within one canary (`ctrl+d`, then the same `pi` line plus `--continue`) reuses the directory. **`rm -rf "$PI_CODING_AGENT_DIR"` when the canary ends:** it holds a copy of a real credential.
 
 One thing the block does not isolate: `pi-cliproxyapi-provider` keeps its model snapshots in `~/.cache/pi-cliproxyapi-provider/`, outside the agent dir, and a canary refreshes them in place. That is the data the live install would fetch anyway, so it is harmless unless the change under test touches that cache; then also `export HOME="$PI_CODING_AGENT_DIR"` after the copies (git and gh inside the canary lose your config, which that canary does not need).
 
@@ -206,32 +213,36 @@ Write the list of states to cover *before* canarying, not after — each one a s
 3. **Plan mode's line** — run `/plan`, draft something small, and let it complete. The footer and widget must move `◆ plan · drafting` → `◆ plan · ready → /plan` → `▶ plan · implementing`, from one formatter.
 4. **Resume across a session boundary** — exit Pi mid-state, restart with `--continue`, and confirm the restored session still has its runtime tools. Same-session and restored-session paths are different code; test both.
 
-### Driving the canary from Herdr
+### Driving the canary with Herdr Core
 
-The canary used to be a manual chore, which meant it was skipped. It is not: inside Herdr (`HERDR_ENV=1`) an agent can drive a real TUI end to end — split a pane, run Pi in it, send prompts and raw keys, and read the rendered screen back. Do it this way. It is strictly better than any headless run, because the things worth checking (the widget above the editor, an `Esc` mid-turn, a modal) only exist in a real terminal.
+The canary used to be a manual chore, which meant it was skipped. It is not: inside Herdr Core (`HC_TERMINAL_ID` set) an agent can drive a real TUI end to end. It runs Pi in a child terminal, types prompts and raw keys, and reads the rendered screen back. Do it this way. It is strictly better than any headless run, because the things worth checking (the widget above the editor, an `Esc` mid-turn, a modal) only exist in a real terminal.
 
-Set the pane up with the block in "The live canary" above; never point a canary at `~/.pi/agent` to skip it.
+**Drive it yourself; don't delegate it to a subagent.** A subagent runs the installed packages with the live config, so it cannot be the Pi under test. A subagent driving the canary on your behalf only returns its summary of a screen you could have read directly. Load the `herdr` skill (`hc --skill`) first.
+
+Set the terminal up with the blocks in "The live canary" above; never point a canary at `~/.pi/agent` to skip it.
 
 **Pin the canary to a small model served through CPA: `cpa/gpt-5.6-luna`** unless Hank names another for that run (`pi -e . --list-models cpa` shows what is available). A canary is dozens of scripted turns whose output you throw away, so it should not be billed like real work — but cost is the smaller reason. A cheap model is the *better test*: guidance that only lands on a frontier model is guidance that will fail in the field, and a weaker model follows the loudest instruction instead of reasoning its way around a conflict between two. That is exactly the failure you want a canary to expose. Treat "it works when the model is smart enough to figure out what I meant" as an unshipped fix.
 
-**Never steal focus, never leave the workspace** — `~/repos/AGENTS.md` §"Herdr panes and tabs" carries the general rule; a canary is just its loudest case. Every pane or tab takes `--no-focus`, and every one is created in the *driver's* workspace, because `herdr tab create` with no `--workspace` targets whatever workspace the human is looking at.
+Child terminals are headless, so a canary never takes Hank's focus; he can watch it from Theo or `hc attach <name>`.
 
 ```bash
-# a sibling pane, keeping your focus and cwd
-herdr pane split --current --direction right --cwd "$PWD" --no-focus     # -> .result.pane.pane_id
-# or a full-size tab, in the driver's workspace and without taking focus
-herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label <name> --no-focus
-herdr pane run <pane> 'cd '"$PWD"             # then each line of the setup block, in order
-herdr pane run <pane> '/plan <objective>'       # sends text + Enter atomically
-herdr pane send-keys <pane> esc                 # logical keys: esc, enter, ctrl+d, digits
-herdr pane read <pane> --source visible --lines 20
+# launch: one shell line, so the login PATH (and its Node) survives and only the scratch dir is added
+hc run --bg --name canary --cwd "$PWD" "export PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR; unset PI_MULTI_LOGIN_CONFIG PI_STASH_CONFIG PI_AGENTS_CONFIG PI_SUBAGENT_CHILD PI_SUBAGENT_RUN_ID PI_SUBAGENT_DEPTH PI_AGENTS_CHILD; exec pi -e . --model cpa/gpt-5.6-luna"
+hc send canary 'summarize README.md'   # a prompt: pasted, then Enter
+hc wait canary                         # until the turn ends; never sleep-poll
+hc keys canary / p l a n enter         # slash commands and menus: typed key by key
+hc keys canary esc                     # esc, enter, up, down, ctrl+c, ctrl+d, ...
+hc read --lines 0 canary               # the visible screen
+hc kill canary; hc rm canary           # when done, then rm -rf the scratch dir
 ```
 
-Three things that cost time to learn:
+Things that cost time to learn:
 
-- **Pick the read source deliberately.** `visible` is the rendered viewport and the only way to catch the widget, which sits above the editor and vanishes when its mode ends. `recent-unwrapped` is the transcript with soft wraps joined — use it for tool calls and model output. `detection` gives the startup banner, which is how you confirm the extension list and that the load was diagnostic-free.
-- **`ctrl+c` clears the composer; `ctrl+d` exits.** Get this wrong and your next `pane run` — a full `cd … && pi …` command line — is submitted to the *running* Pi as a prompt. Extension edits need a real restart to load, so this happens exactly when you are iterating fastest.
-- **Pace the reads.** A model turn takes tens of seconds; read too early and you capture `⠏ Working...`. Sleep, then read. For a state that is transient by design (the widget mid-turn) read *while* it is live rather than after.
+- **`hc send` is for prompts only.** Once the terminal has reported agent status, `send` delivers text as an `<hc from=…>` message, so `/statusline` reaches Pi as a prompt and a shell line reaches zsh as a parse error. Type slash commands, menu navigation and anything else literal with `hc keys`.
+- **Restart with a new terminal, not a new line.** After `ctrl+d`, start the next run with a fresh `hc run` line plus `--continue` instead of sending a command to the old shell. Extension edits need a real restart to load, so this comes up exactly when you are iterating fastest. Don't hand-build `PATH` in that line; prepend to `$PATH` if you need a shim.
+- **Read the right range.** `--lines 0` is the rendered viewport and the only way to catch the widget, which sits above the editor and vanishes when its mode ends. `--lines 100` adds scrollback for tool calls and model output. The startup banner confirms the extension list and that the load was diagnostic-free.
+- **Wait on the terminal, not a clock.** `hc wait <name>` returns when Pi's turn ends, and `hc wait <name> --output <text>` returns on output printed after the wait starts. Long external events, such as CI, go in their own child (`hc run --bg --name ci -- gh pr checks <n> --watch --interval 10`). For a state that is transient by design (the widget mid-turn), read *while* it is live rather than after.
+- **Instrument rather than infer.** A shim directory prepended to `PATH` that logs a tool's arguments (never its output: `gh auth token` prints a secret) gives exact timings for what the extension spawned.
 
 **When a canary step fails, suspect the guidance before the wiring.** Mocks cannot see what the model does with correct instructions: a model given two rules follows the louder one, and the plumbing can be perfect while the behavior is wrong. Ask the running model what its context actually contains.
 
