@@ -26,6 +26,7 @@ export const BOOLEAN_SETTING_KEYS = [
 	"showUsage",
 	"showCustomItems",
 	"showWorktrees",
+	"prEventStreams",
 	"showSessionId",
 	"showCacheCelebration",
 ] as const;
@@ -64,6 +65,9 @@ export function defaultSettings(home: string = homedir()): StatuslineSettings {
 		// list nothing renders, nothing is spawned, and no timer runs.
 		showCustomItems: true,
 		showWorktrees: true,
+		// On, but inert for accounts GitHub has not let into the Event Streams preview:
+		// one refused subscription and the host falls back to polling for six hours.
+		prEventStreams: true,
 		showSessionId: true,
 		showCacheCelebration: true,
 		theme: DEFAULT_THEME,

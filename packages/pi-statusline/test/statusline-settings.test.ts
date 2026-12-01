@@ -85,6 +85,8 @@ test("defaults are the pre-settings behaviour, minus the hardcoded aliases", () 
 		// On, but inert: the default item list is empty, so nothing is spawned.
 		showCustomItems: true,
 		showWorktrees: true,
+		// On, but inert until GitHub grants the account Event Streams.
+		prEventStreams: true,
 		showSessionId: true,
 		showCacheCelebration: true,
 	};
@@ -281,6 +283,7 @@ test("buildSettingItems mirrors the settings object", () => {
 			CACHE_CELEBRATION_ID,
 			"showCustomItems",
 			"showWorktrees",
+			"prEventStreams",
 			"showSessionId",
 			WORKTREE_ROOT_ID,
 			REPO_ALIASES_ID,
@@ -307,6 +310,7 @@ test("buildSettingItems mirrors the settings object", () => {
 			CACHE_CELEBRATION_LABEL,
 			"Custom items",
 			"Worktree line",
+			"PR event streams",
 			"Session ID line",
 			"Worktree root",
 			"Repo aliases",
@@ -324,6 +328,7 @@ test("buildSettingItems mirrors the settings object", () => {
 			"on",
 			"off",
 			"wave",
+			"on",
 			"on",
 			"on",
 			"off",
@@ -440,6 +445,7 @@ test("SETTING_KEYS stays exhaustive as settings are added", () => {
 		showUsage: { ...defaults, showUsage: false },
 		showCustomItems: { ...defaults, showCustomItems: false },
 		showWorktrees: { ...defaults, showWorktrees: false },
+		prEventStreams: { ...defaults, prEventStreams: false },
 		showSessionId: { ...defaults, showSessionId: false },
 		showCacheCelebration: { ...defaults, showCacheCelebration: false },
 		theme: { ...defaults, theme: "dracula" },

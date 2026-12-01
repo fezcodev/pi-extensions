@@ -24,6 +24,7 @@ Colors come from a selectable [theme](#themes), with context warning thresholds.
 - **Cache celebration** — `off` or one of five badge animations, cycled with Enter or Space and previewed live in the statusline below. See [Animation styles](#animation-styles).
 - **Custom item list** — below the alias row: enables or disables each configured item, shows what it is currently doing, and **Add custom item…** hands the job to the agent. A **Custom items** `on`/`off` row for the whole segment appears once at least one item is configured. See [Custom items](#custom-items).
 - **Model**, **Thinking level**, **Provider**, **Directory & git**, **Context**, **Subscription usage**, **Worktree line**, **Session ID line** — `on`/`off`, cycled with Enter or Space. **Thinking level** starts `off`; it renders the active level (`high`, `medium`, …, or `thinking off` — spelled out, as Pi's own footer does) between the model and the provider, repaints the moment the level changes (the cycle keybinding, Shift+Tab by default, `/model`, or an extension calling `pi.setThinkingLevel()`), and is absent for a model that cannot reason. **Provider** also starts `off`; it shows the provider id exactly as Pi reports it, so a [pi-multi-login](../pi-multi-login) alias renders as `anthropic-team` and names the login actually spending — something a model id like `claude-opus-5` never carries. With no model, or a model reporting no provider, the segment is simply absent. Disabled segments are dropped from line 1 without leaving a stray ` | ` separator; hiding the worktree line also stops its `git`/`gh` polling, and hiding usage stops the usage poller. With every element off the footer collapses to a single blank row.
+- **PR event streams** — `on` by default. Follows open PRs over [GitHub Event Streams](#event-streams) instead of polling them, for accounts GitHub has admitted to the preview; other accounts keep polling. `off` polls every PR as before.
 - **Worktree root** — the directory whose immediate children are tracked as session worktrees (default `~/repos/worktrees`). `~` and `$HOME` are expanded; a relative path is rejected and the previous value kept.
 - **Repo aliases** — short display names for repositories on the worktree line. Enter edits the selected `repo → alias` pair, `d` deletes it, and `Add alias…` creates one from a `repo=alias` line.
 
@@ -383,15 +384,16 @@ Lookups run on a five-second timer that only checks whether anything is due — 
 
 | State | Rechecked after |
 |---|---|
+| an [event stream](#event-streams) reported a change to its PR | 2 s after the event |
 | this session just ran `gh pr create\|merge\|ready\|close\|reopen`, `gh run rerun\|cancel`, `gh workflow run`, or `git push` | 10 s after the command finishes, once, every tracked repository |
 | pushed or switched branch since the last lookup | 15 s |
-| open PR with checks still running | 20 s for their first 15 min, then 1 min until 30 min, then 5 min |
+| open PR with checks still running | 20 s for their first 15 min, then 1 min until 30 min, then 5 min; 2 min (then 5 min) while its event stream is live |
 | published branch, no PR yet | 60 s |
 | branch on no remote (never pushed) | 10 min |
-| open PR, checks settled or absent | 5 min |
+| open PR, checks settled or absent | 5 min; 15 min while its event stream is live |
 | merged or closed | never — hidden, and only looked up again after a push or branch switch |
 
-The command trigger watches this session's Bash calls (including ones a codemode script makes) and costs nothing until one of those commands runs. It cannot see actions taken on github.com or in another terminal; those wait for the ordinary cadence below, which for a settled PR is up to five minutes.
+The command trigger watches this session's Bash calls (including ones a codemode script makes) and costs nothing until one of those commands runs. It cannot see actions taken on github.com or in another terminal; without an event stream those wait for the ordinary cadence below, which for a settled PR is up to five minutes.
 
 "Pushed" means the same-named remote-tracking branch (`refs/remotes/*/<branch>`, read from git's ref files, no process) moved. A local commit does not count: GitHub cannot see it. A branch is published when that ref exists or the branch tracks a same-named upstream.
 
@@ -400,6 +402,14 @@ Most CI finishes within 5-10 minutes, so the first 15 minutes of a head's checks
 Once no turn has ended for ten minutes, absent, settled and unpublished lookups slow to ten minutes; running checks keep their own schedule. After an hour with no turn the tracker stops asking GitHub anything until the next turn or tool call.
 
 A failed lookup keeps the last known PR and backs off per repository: 1 min, doubling per consecutive failure up to 30 min. A repository `gh` cannot map to GitHub (no GitHub remote) is not asked again for six hours. A rate-limited answer pauses every repository on the host for fifteen minutes, because GitHub's limits belong to the account.
+
+#### Event streams
+
+[GitHub Event Streams](https://docs.github.com/en/integrations/how-tos/using-github-event-streams) is a preview, enabled per account from a waitlist, that pushes pull request changes over Server-Sent Events. With **PR event streams** on (the default), each TUI session opens one stream per open PR on its worktree line, capped at 20, subscribed to head changes (pushes), finished check suites, and state changes (merged, closed, reopened, draft). An event carries no state, so it only makes that worktree's repository due: the lookup runs 2 s later through the same GraphQL query, lock and host cache as any other, and a burst of events (one per check suite) costs one lookup. A change made on github.com or from another machine shows up within seconds instead of at the next settled poll.
+
+While a PR's stream is open, polling for it drops to a safety net: 15 min when settled, 2 min while checks run. The 2 min stays because commit statuses (the older status API some external CI and bots still use) send no events. When the stream drops, the normal cadence takes over at once. Every (re)connect makes the PR due, because events missed while disconnected are not replayed. A stream silent for 45 s (the server sends heartbeats every 15 s) is treated as dead and reopened. Failures back off from 2 s, doubling up to 5 min.
+
+Subscriptions are created with `gh api -X POST /event-subscriptions`. Creating an identical one returns the existing subscription, so sessions watching the same PR share it. They are never deleted, since another session may still be using them, and expire after GitHub's 24 hours. The stream itself is fetched in-process with the token from `gh auth token --hostname github.com`, held in memory and sent only to `api.github.com`. Only `github.com` PRs are streamed. An account without access gets `403`: the first refusal writes `~/.pi/agent/statusline-prs/events.json`, and every session on the host polls instead for six hours before asking again. A PR GitHub refuses to subscribe to (no access, the 100-subscription cap) rests for 30 min, polled as usual. Streams close when the session goes dormant (an hour without a turn) and reopen with its next turn or tool call. Print and RPC modes never open them.
 
 #### Shared across sessions
 

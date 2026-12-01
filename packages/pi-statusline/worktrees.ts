@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pid } from "node:process";
 import { type ExecResult, getAgentDir } from "@earendil-works/pi-coding-agent";
+import type { PullRequestEventSource } from "./pr-events.ts";
 
 /** How often the poll timer checks whether any repository is due; a due-less tick reads and spawns nothing. */
 export const PR_POLL_TICK_MS = 5_000;
@@ -34,6 +35,12 @@ export const PR_IDLE_INTERVAL_MS = 10 * 60_000;
 export const PR_IDLE_AFTER_MS = 10 * 60_000;
 /** Past this without a turn nothing is looked up at all; the next turn or tool call resumes polling. */
 export const PR_DORMANT_AFTER_MS = 60 * 60_000;
+/** With an event stream open, running checks are only polled for commit statuses, which send no events. */
+export const PR_STREAMED_PENDING_INTERVAL_MS = 2 * 60_000;
+/** With an event stream open, a settled PR is polled only as a safety net for a stream that died quietly. */
+export const PR_STREAMED_SETTLED_INTERVAL_MS = 15 * 60_000;
+/** An event is acted on this long after it arrives, so GitHub's API has caught up and a burst costs one lookup. */
+export const PR_EVENT_SETTLE_MS = 2_000;
 /** Floor between lookups after a push or branch switch. */
 export const PR_MIN_INTERVAL_MS = 15_000;
 /** After this session runs a command that changes a PR or starts CI, GitHub gets this long to register it. */
@@ -125,6 +132,11 @@ interface WorktreeTrackerHost {
 	cacheDir?: string;
 	now?: () => number;
 	onChange?: () => void;
+	/** Opens GitHub Event Streams for open PRs; without it every PR is polled. */
+	eventStreams?: (options: {
+		cacheDir: string;
+		onEvent: (url: string, kind: "connected" | "event") => void;
+	}) => PullRequestEventSource;
 }
 
 export function parseGitStatus(output: string): GitRepositoryStatus | undefined {
@@ -489,13 +501,19 @@ function isPublished(worktree: Pick<CachedWorktree, "branch" | "upstream">, remo
 	return remoteHead !== undefined || worktree.upstream?.endsWith(`/${worktree.branch}`) === true;
 }
 
-function pollInterval(worktree: CachedWorktree, idle: boolean, now: number): number {
+function pollInterval(worktree: CachedWorktree, idle: boolean, now: number, streamed: boolean): number {
 	if (worktree.pr !== undefined && worktree.prChecks === "pending") {
 		// Age counts from the first sighting of this head's running checks, shared host-wide.
 		const running = now - (worktree.pendingSince ?? now);
-		if (running < PR_PENDING_FAST_FOR_MS) return PR_PENDING_INTERVAL_MS;
-		return running < PR_PENDING_SLOW_FOR_MS ? PR_PENDING_SLOW_INTERVAL_MS : PR_PENDING_MAX_INTERVAL_MS;
+		const interval =
+			running < PR_PENDING_FAST_FOR_MS
+				? PR_PENDING_INTERVAL_MS
+				: running < PR_PENDING_SLOW_FOR_MS
+					? PR_PENDING_SLOW_INTERVAL_MS
+					: PR_PENDING_MAX_INTERVAL_MS;
+		return streamed ? Math.max(interval, PR_STREAMED_PENDING_INTERVAL_MS) : interval;
 	}
+	if (streamed && worktree.pr !== undefined) return PR_STREAMED_SETTLED_INTERVAL_MS;
 	if (idle) return PR_IDLE_INTERVAL_MS;
 	if (!worktree.published) return PR_UNPUBLISHED_INTERVAL_MS;
 	return worktree.pr === undefined ? PR_ABSENT_INTERVAL_MS : PR_SETTLED_INTERVAL_MS;
@@ -729,11 +747,17 @@ export class SessionWorktreeTracker {
 	private lastActivityAt: number;
 	/** When a PR-changing command this session ran becomes worth a look; answers fetched after it satisfy it. */
 	private nudgeAt: number | undefined;
+	private readonly events: PullRequestEventSource | undefined;
+	/** Per worktree path: when a streamed event becomes worth a look; answers fetched after it satisfy it. */
+	private readonly eventAt = new Map<string, number>();
+	private eventTimer: ReturnType<typeof setTimeout> | undefined;
 	private disposed = false;
 
 	constructor(private readonly host: WorktreeTrackerHost) {
 		this.lastActivityAt = this.now();
-		this.store = new PullRequestStore(host.cacheDir ?? join(getAgentDir(), "statusline-prs"));
+		const cacheDir = host.cacheDir ?? join(getAgentDir(), "statusline-prs");
+		this.store = new PullRequestStore(cacheDir);
+		this.events = host.eventStreams?.({ cacheDir, onEvent: (url) => this.observePullRequestEvent(url) });
 	}
 
 	/** Polls PRs on a timer so CI and newly opened PRs update while the session is idle. */
@@ -815,17 +839,62 @@ export class SessionWorktreeTracker {
 	async pollPullRequests(): Promise<void> {
 		if (this.disposed) return;
 		const now = this.now();
+		this.syncEventStreams(now);
 		const due = new Set<string>();
 		for (const worktree of this.cache.values()) {
 			if (this.isDue(worktree, now)) due.add(worktree.commonDir);
 		}
 		await Promise.all([...due].map((commonDir) => this.pollRepository(commonDir)));
+		if (due.size > 0) this.syncEventStreams(this.now());
+	}
+
+	/**
+	 * A streamed PR changed: make its worktrees due once the event has settled. Duplicate
+	 * and burst events (one per check suite) push the moment back, so they cost one lookup.
+	 */
+	observePullRequestEvent(url: string): void {
+		if (this.disposed) return;
+		const at = this.now() + PR_EVENT_SETTLE_MS;
+		let matched = false;
+		for (const worktree of this.cache.values()) {
+			if (worktree.prUrl !== url) continue;
+			this.eventAt.set(worktree.path, at);
+			matched = true;
+		}
+		if (!matched) return;
+		if (this.eventTimer) clearTimeout(this.eventTimer);
+		this.eventTimer = setTimeout(() => {
+			this.eventTimer = undefined;
+			this.pollPullRequests().catch(() => {});
+		}, PR_EVENT_SETTLE_MS);
+		this.eventTimer.unref?.();
+	}
+
+	/** Streams follow the open PRs on display, and close while the session is dormant. */
+	private syncEventStreams(now: number): void {
+		if (!this.events) return;
+		const dormant = now - this.lastActivityAt >= PR_DORMANT_AFTER_MS;
+		const urls = new Set<string>();
+		if (!dormant) {
+			for (const worktree of [...this.cache.values()].sort((a, b) => a.path.localeCompare(b.path))) {
+				if (worktree.prState === "OPEN" && worktree.prUrl) urls.add(worktree.prUrl);
+			}
+		}
+		this.events.watch([...urls]);
+	}
+
+	private isStreamed(worktree: CachedWorktree): boolean {
+		return worktree.prUrl !== undefined && worktree.prState === "OPEN" && this.events?.isLive(worktree.prUrl) === true;
 	}
 
 	dispose(): void {
 		this.disposed = true;
 		if (this.timer) clearInterval(this.timer);
 		this.timer = undefined;
+		if (this.eventTimer) clearTimeout(this.eventTimer);
+		this.eventTimer = undefined;
+		this.events?.dispose();
+		this.eventAt.clear();
 		this.abortController.abort();
 		this.trackedPaths.clear();
 		this.cache.clear();
@@ -848,11 +917,13 @@ export class SessionWorktreeTracker {
 		if (quiet >= PR_DORMANT_AFTER_MS) return false;
 		if (worktree.prCheckedAt === 0) return true;
 		if (this.nudgeAt !== undefined && now >= this.nudgeAt && worktree.prCheckedAt < this.nudgeAt) return true;
+		const eventAt = this.eventAt.get(worktree.path);
+		if (eventAt !== undefined && now >= eventAt && worktree.prCheckedAt < eventAt) return true;
 		const elapsed = now - worktree.prCheckedAt;
 		// A push or branch switch is exactly when a PR or its checks change.
 		if (worktree.prCheckedKey !== pollKey(worktree)) return elapsed >= PR_MIN_INTERVAL_MS;
 		if (isTerminal(worktree)) return false;
-		return elapsed >= pollInterval(worktree, quiet >= PR_IDLE_AFTER_MS, now);
+		return elapsed >= pollInterval(worktree, quiet >= PR_IDLE_AFTER_MS, now, this.isStreamed(worktree));
 	}
 
 	private pollRepository(commonDir: string): Promise<void> {
@@ -1029,6 +1100,7 @@ export class SessionWorktreeTracker {
 		if (!metadata) {
 			const changed = this.cache.delete(path);
 			this.trackedPaths.delete(path);
+			this.eventAt.delete(path);
 			if (changed) this.host.onChange?.();
 			return;
 		}

@@ -42,6 +42,11 @@ export const BOOLEAN_ROWS: readonly BooleanRow[] = [
 	{ id: "showUsage", label: "Subscription usage", description: "Show Claude/Codex remaining-headroom meters." },
 	{ id: "showCustomItems", label: "Custom items", description: "Run your configured commands and show their output." },
 	{ id: "showWorktrees", label: "Worktree line", description: "Show touched worktrees and their pull requests." },
+	{
+		id: "prEventStreams",
+		label: "PR event streams",
+		description: "Follow open PRs over GitHub Event Streams instead of polling, when your account has preview access.",
+	},
 	{ id: "showSessionId", label: "Session ID line", description: "Show the full Pi session id on its own line." },
 ];
 

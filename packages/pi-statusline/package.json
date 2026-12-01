@@ -37,6 +37,7 @@
     "celebration-styles.ts",
     "custom.ts",
     "custom-setup.ts",
+    "pr-events.ts",
     "redraw.ts",
     "settings.ts",
     "settings-menu.ts",
