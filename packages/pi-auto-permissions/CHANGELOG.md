@@ -1,11 +1,5 @@
 # @hank-warren/pi-auto-permissions
 
-## 0.29.4
-
-### Patch Changes
-
-- Launching a child agent whose task tells it to report back with a plain `hc send` to this session's terminal no longer asks the user. The reviewer still asks for keys or forced input into the session's own terminal (`hc keys`, `hc send --force`), however wrapped, because those can answer its prompts; a plain send arrives as an untrusted agent message, and hc refuses it while the session is blocked on a prompt.
-
 ## 0.29.3
 
 ### Patch Changes
