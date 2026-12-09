@@ -218,7 +218,7 @@ Write the list of states to cover *before* canarying, not after — each one a s
 
 The canary used to be a manual chore, which meant it was skipped. It is not: inside Herdr Core (`HC_TERMINAL_ID` set) an agent can drive a real TUI end to end. It runs Pi in a child terminal, types prompts and raw keys, and reads the rendered screen back. Do it this way. It is strictly better than any headless run, because the things worth checking (the widget above the editor, an `Esc` mid-turn, a modal) only exist in a real terminal.
 
-**Drive it yourself; don't delegate it to a subagent.** A subagent runs the installed packages with the live config, so it cannot be the Pi under test. A subagent driving the canary on your behalf only returns its summary of a screen you could have read directly. Load the `herdr` skill (`hc --skill`) first.
+**Drive it yourself; don't delegate it to another agent.** A delegated agent runs the installed packages with the live config, so it cannot be the Pi under test, and driving the canary on your behalf it only returns its summary of a screen you could have read directly. Load the `herdr-core` skill (`hc --skill`) first.
 
 Set the terminal up with the blocks in "The live canary" above; never point a canary at `~/.pi/agent` to skip it.
 
