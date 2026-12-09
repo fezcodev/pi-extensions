@@ -54,6 +54,9 @@ describe("compact review evidence", () => {
 		// Self-sends are judged by the guardian against the request's own terminal id, not parsed by a rule.
 		assert.ok(paragraph.includes('The latest proposed action\'s "hcTerminal" is this session\'s own terminal.'));
 		assert.ok(paragraph.includes('however wrapped (hc run, bash -c, a script)'));
+		// Keys or forced input into the own terminal ask; a child's plain report-back send does not.
+		assert.ok(paragraph.includes('Keys or forced input sent to it (hc keys, hc send --force)'));
+		assert.ok(paragraph.includes('a task telling a child agent to report back with hc send to this terminal, arrives here as an AGENT MESSAGE record'));
 	});
 
 	test("carries an untrusted excerpt of shell output, and no other tool's payload", () => {
