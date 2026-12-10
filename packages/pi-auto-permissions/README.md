@@ -303,6 +303,8 @@ The reviewer settings that change most often are editable from a settings menu i
 | Thinking level | `reviewer.reasoningEffort` |
 | Review timeout | `reviewer.timeoutMs`, entered as `30s` or `45000ms` |
 | Parallel reviews | `reviewConcurrency`, cycling through 1, 2, 4, 8 and 16; a hand-written value in between stays in the cycle |
+| Fast reviewer | `fastReviewer.mode`, cycling through `off`, `shadow` and `active` |
+| Fast reviewer model | `fastReviewer.provider` / `fastReviewer.model`, picked from available decision (`classifier`) models |
 | System prompt | read-only: the resolved path of the active `systemPromptFile`, or whether the built-in or an inline prompt is in use |
 | Recent denials | read-only view of the denial log with **Allow on retry**; shown while `denialLog` is enabled (the default) |
 

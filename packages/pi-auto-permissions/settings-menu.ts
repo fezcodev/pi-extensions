@@ -20,8 +20,11 @@ import {
 import {
   APPROVAL_MODES,
   type ApprovalMode,
+  DEFAULT_FAST_REVIEWER_MODE,
   DEFAULT_REVIEWER_REASONING_EFFORT,
   DEFAULT_REVIEWER_TIMEOUT_MS,
+  FAST_REVIEWER_MODES,
+  type FastReviewerMode,
   MAX_REVIEW_CONCURRENCY,
   MAX_REVIEWER_TIMEOUT_MS,
   MIN_REVIEWER_TIMEOUT_MS,
@@ -37,6 +40,8 @@ const REVIEWER_MODEL_ID = "reviewerModel";
 const THINKING_LEVEL_ID = "reasoningEffort";
 const TIMEOUT_ID = "timeoutMs";
 const REVIEW_CONCURRENCY_ID = "reviewConcurrency";
+export const FAST_REVIEWER_MODE_ID = "fastReviewerMode";
+const FAST_REVIEWER_MODEL_ID = "fastReviewerModel";
 const SYSTEM_PROMPT_ID = "systemPrompt";
 export const RECENT_DENIALS_ID = "recentDenials";
 
@@ -47,12 +52,20 @@ const TOGGLE_VALUES = [ON, OFF];
 const UNSET_MODEL = "(unset)";
 const UNAVAILABLE_SUFFIX = "(configured, unavailable)";
 const NO_REVIEWER_MESSAGE = "Select a reviewer model first";
+const NO_FAST_REVIEWER_MESSAGE = "Select a fast reviewer model first";
+
+export interface FastReviewerMenuSettings {
+  mode: FastReviewerMode;
+  provider: string;
+  model: string;
+}
 
 /** The slice of the config the menu edits, plus the read-only prompt source. */
 export interface ReviewerSettings {
   enabled: boolean;
   approvalMode: ApprovalMode;
   reviewer?: ReviewerConfig;
+  fastReviewer?: FastReviewerMenuSettings;
   reviewConcurrency: number;
   systemPromptSource: SystemPromptSource;
 }
@@ -89,6 +102,16 @@ function parseModelKey(value: string): { provider: string; model: string } | und
 
 function reviewerValue(settings: ReviewerSettings): string {
   return settings.reviewer ? modelKey({ provider: settings.reviewer.provider, id: settings.reviewer.model }) : UNSET_MODEL;
+}
+
+export function fastReviewerModeValue(settings: ReviewerSettings): FastReviewerMode {
+  return settings.fastReviewer?.mode ?? "off";
+}
+
+function fastReviewerModelValue(settings: ReviewerSettings): string {
+  return settings.fastReviewer
+    ? modelKey({ provider: settings.fastReviewer.provider, id: settings.fastReviewer.model })
+    : UNSET_MODEL;
 }
 
 export function toggleValue(enabled: boolean): string {
@@ -154,6 +177,7 @@ export function parseTimeoutInput(input: string): TimeoutParse {
 
 export interface SettingSubmenus {
   reviewerModel?: SettingItem["submenu"];
+  fastReviewerModel?: SettingItem["submenu"];
   timeout?: SettingItem["submenu"];
   recentDenials?: SettingItem["submenu"];
 }
@@ -208,6 +232,20 @@ export function buildSettingItems(
       description: "How many guardian reviews may run at once. 1 reviews one command at a time, none ahead of its turn.",
       currentValue: String(settings.reviewConcurrency),
       values: concurrencyValues(settings.reviewConcurrency),
+    },
+    {
+      id: FAST_REVIEWER_MODE_ID,
+      label: "Fast reviewer",
+      description: "Decision-model fast tier ahead of the full reviewer: off disables it, shadow logs comparisons alongside the full reviewer, active fast-approves high-confidence shell commands.",
+      currentValue: fastReviewerModeValue(settings),
+      values: [...FAST_REVIEWER_MODES],
+    },
+    {
+      id: FAST_REVIEWER_MODEL_ID,
+      label: "Fast reviewer model",
+      description: "Decision (classifier) model used for fast pre-review (e.g. openai/gpt-6-luna).",
+      currentValue: fastReviewerModelValue(settings),
+      ...(submenus.fastReviewerModel ? { submenu: submenus.fastReviewerModel } : {}),
     },
     {
       id: SYSTEM_PROMPT_ID,
@@ -290,9 +328,42 @@ export function applySettingChange(
     return { kind: "settings", settings: { ...settings, reviewConcurrency } };
   }
 
+  if (id === FAST_REVIEWER_MODE_ID) {
+    if (!(FAST_REVIEWER_MODES as readonly string[]).includes(value)) {
+      return { kind: "error", message: `Unknown fast reviewer mode: ${value}` };
+    }
+    const mode = value as FastReviewerMode;
+    if (!settings.fastReviewer) {
+      if (mode === "off") return { kind: "ignored" };
+      return { kind: "error", message: NO_FAST_REVIEWER_MESSAGE };
+    }
+    if (settings.fastReviewer.mode === mode) return { kind: "ignored" };
+    return { kind: "settings", settings: { ...settings, fastReviewer: { ...settings.fastReviewer, mode } } };
+  }
+
   // The model and timeout submenus commit their own edit and hand back display
   // text, so there is nothing left to map here.
   return { kind: "ignored" };
+}
+
+/** Adopt a picked decision model, creating the fastReviewer block in shadow mode when there was none. */
+export function applyFastModelSelection(settings: ReviewerSettings, value: string): SettingChange {
+  const parsed = parseModelKey(value);
+  if (!parsed) return { kind: "error", message: `Unknown model: ${value}` };
+  if (settings.fastReviewer?.provider === parsed.provider && settings.fastReviewer.model === parsed.model) {
+    return { kind: "ignored" };
+  }
+  return {
+    kind: "settings",
+    settings: {
+      ...settings,
+      fastReviewer: {
+        mode: settings.fastReviewer?.mode ?? DEFAULT_FAST_REVIEWER_MODE,
+        provider: parsed.provider,
+        model: parsed.model,
+      },
+    },
+  };
 }
 
 /** Adopt a picked model, creating the reviewer block when there was none. */
@@ -350,6 +421,17 @@ export function buildModelItems(available: readonly MenuModel[], settings: Revie
   return items;
 }
 
+/** Available decision/classifier models, pinning a configured-but-unavailable model first. */
+export function buildFastModelItems(available: readonly MenuModel[], settings: ReviewerSettings): SelectItem[] {
+  const sorted = [...available].sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+  const items = sorted.map((model) => modelItem(model));
+  const fast = settings.fastReviewer;
+  if (fast && !sorted.some((model) => model.provider === fast.provider && model.id === fast.model)) {
+    items.unshift(modelItem({ provider: fast.provider, id: fast.model }, true));
+  }
+  return items;
+}
+
 /**
  * Substring filter over the picker rows.
  *
@@ -369,6 +451,7 @@ export interface SubmenuHost {
   /** Commit an edit: validates, persists, and repaints. */
   commit(change: SettingChange): void;
   availableModels(): MenuModel[];
+  availableClassifierModels?(): MenuModel[];
   requestRender(): void;
   settingsTheme: SettingsListTheme;
   selectTheme: SelectListTheme;
@@ -477,6 +560,87 @@ class ModelSubmenu implements Component {
 
 export function createModelSubmenu(host: SubmenuHost): NonNullable<SettingItem["submenu"]> {
   return (_currentValue, done) => new ModelSubmenu(host, done);
+}
+
+/** Searchable decision-model picker for the optional fast reviewer tier. */
+class FastModelSubmenu implements Component {
+  private readonly items: SelectItem[];
+  private list: SelectList;
+  private readonly search = new Input();
+  private query = "";
+
+  constructor(
+    private readonly host: SubmenuHost,
+    private readonly done: (value?: string) => void,
+  ) {
+    const settings = host.getSettings();
+    this.items = buildFastModelItems(host.availableClassifierModels?.() ?? [], settings);
+    this.list = this.buildList(
+      this.items,
+      this.items.findIndex((item) => item.value === fastReviewerModelValue(settings)),
+    );
+    this.search.focused = true;
+  }
+
+  private buildList(items: SelectItem[], selectedIndex: number): SelectList {
+    const list = new SelectList(items, 10, this.host.selectTheme);
+    if (selectedIndex > 0) list.setSelectedIndex(selectedIndex);
+    list.onCancel = () => this.done(undefined);
+    list.onSelect = (item) => {
+      const change = applyFastModelSelection(this.host.getSettings(), item.value);
+      this.host.commit(change);
+      this.done(change.kind === "error" ? undefined : item.value);
+    };
+    return list;
+  }
+
+  invalidate(): void {
+    this.search.invalidate();
+    this.list.invalidate();
+  }
+
+  render(width: number): string[] {
+    if (this.items.length === 0) {
+      return [
+        truncateToWidth(this.host.settingsTheme.hint("  Fast reviewer model"), width),
+        "",
+        truncateToWidth(this.host.settingsTheme.hint("  No decision models available (configure e.g. OPENAI_API_KEY for openai/gpt-6-luna)"), width),
+        "",
+        truncateToWidth(this.host.settingsTheme.hint("  Esc to go back"), width),
+      ];
+    }
+    return [
+      truncateToWidth(this.host.settingsTheme.hint("  Fast reviewer model"), width),
+      "",
+      ...this.search.render(width),
+      "",
+      ...this.list.render(width),
+      "",
+      truncateToWidth(this.host.settingsTheme.hint("  Type to filter · Enter to select · Esc to go back"), width),
+    ];
+  }
+
+  handleInput(data: string): void {
+    const kb = getKeybindings();
+    if (this.items.length === 0) {
+      if (kb.matches(data, "tui.select.cancel")) this.done(undefined);
+      return;
+    }
+    if (LIST_KEYS.some((key) => kb.matches(data, key))) {
+      this.list.handleInput(data);
+      return;
+    }
+    this.search.handleInput(data);
+    const query = this.search.getValue();
+    if (query === this.query) return;
+    this.query = query;
+    this.list = this.buildList(filterModelItems(this.items, query), 0);
+    this.host.requestRender();
+  }
+}
+
+export function createFastModelSubmenu(host: SubmenuHost): NonNullable<SettingItem["submenu"]> {
+  return (_currentValue, done) => new FastModelSubmenu(host, done);
 }
 
 /** A denial the menu can display and allow on retry; index maps log records here. */

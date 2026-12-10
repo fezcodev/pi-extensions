@@ -11,12 +11,24 @@
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { pid } from "node:process";
-import { type ApprovalMode, DEFAULT_REVIEW_CONCURRENCY, type ReviewerConfig } from "./config.js";
+import {
+  type ApprovalMode,
+  DEFAULT_REVIEW_CONCURRENCY,
+  type FastReviewerMode,
+  type ReviewerConfig,
+} from "./config.js";
+
+export interface FastReviewerPatch {
+  mode: FastReviewerMode;
+  provider: string;
+  model: string;
+}
 
 interface ConfigPatch {
   enabled?: boolean;
   approvalMode?: ApprovalMode;
   reviewer?: ReviewerConfig;
+  fastReviewer?: FastReviewerPatch;
   reviewConcurrency?: number;
 }
 
@@ -92,6 +104,18 @@ export function patchAutoPermissionsConfig(path: string, patch: ConfigPatch): vo
       model: patch.reviewer.model,
       reasoningEffort: patch.reviewer.reasoningEffort,
       timeoutMs: patch.reviewer.timeoutMs,
+    };
+  }
+  if (patch.fastReviewer !== undefined) {
+    // Preserve hand-written thresholds, timeoutMs, allShellOnly, and shadowLog.
+    const existingFast = merged.fastReviewer && typeof merged.fastReviewer === "object" && !Array.isArray(merged.fastReviewer)
+      ? merged.fastReviewer as Record<string, unknown>
+      : {};
+    merged.fastReviewer = {
+      ...existingFast,
+      mode: patch.fastReviewer.mode,
+      provider: patch.fastReviewer.provider,
+      model: patch.fastReviewer.model,
     };
   }
 

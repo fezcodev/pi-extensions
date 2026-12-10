@@ -190,8 +190,10 @@ const MENU_ROW = {
 	thinkingLevel: 3,
 	timeout: 4,
 	reviewConcurrency: 5,
-	systemPrompt: 6,
-	recentDenials: 7,
+	fastReviewerMode: 6,
+	fastReviewerModel: 7,
+	systemPrompt: 8,
+	recentDenials: 9,
 } as const;
 
 /** Resolve with the promise's value, or the sentinel while it is still pending. */
@@ -2910,6 +2912,48 @@ test("fastReviewer in shadow mode keeps full guardian verdicts and logs comparis
 			assert.equal(rows[0].guardian.decision, "approve");
 			assert.equal(rows[1].falseApprove, true);
 			assert.equal(rows[1].guardian.decision, "revise");
+		},
+	);
+});
+
+test("/auto-permissions menu picks a decision model and cycles fast reviewer mode live", async () => {
+	await withExtension(
+		{
+			rules: [],
+			config: { reviewAllShell: true },
+			custom: async (factory) => {
+				let closed = false;
+				const menu = buildMenuComponent(factory, () => { closed = true; });
+				// Navigate to Fast reviewer model, open picker, select openai/gpt-6-luna (first item).
+				for (let row = MENU_ROW.enabled; row < MENU_ROW.fastReviewerModel; row += 1) menu.handleInput(KEY_DOWN);
+				menu.handleInput(KEY_ENTER);
+				menu.handleInput(KEY_ENTER);
+				// Selecting a model defaults mode from off -> shadow; move up one row and cycle shadow -> active.
+				menu.handleInput("\u001b[A");
+				menu.handleInput(KEY_ENTER);
+				menu.handleInput("\u001b");
+				assert.equal(closed, true);
+				return undefined;
+			},
+		},
+		async (harness) => {
+			const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
+			reg.getAvailableOfType = (type: string) =>
+				type === "classifier"
+					? [{ provider: "openai", id: "gpt-6-luna", name: "GPT-6 Luna", contextWindow: 922_000 }]
+					: [];
+
+			await harness.sessionStart();
+			await harness.settingsCommand();
+
+			const saved = JSON.parse(readFileSync(harness.configPath, "utf8")) as {
+				fastReviewer?: { mode?: string; provider?: string; model?: string };
+			};
+			assert.deepEqual(saved.fastReviewer, {
+				mode: "active",
+				provider: "openai",
+				model: "gpt-6-luna",
+			});
 		},
 	);
 });
