@@ -157,7 +157,7 @@ interface ClassifierModelRegistry {
     options?: { signal?: AbortSignal },
   ): Promise<ClassifierCallResult>;
   getApiKeyAndHeaders(model: unknown): Promise<
-    | { ok: true; apiKey?: string; headers?: Record<string, string> }
+    | { ok: true; apiKey?: string; headers?: Record<string, string>; baseUrl?: string }
     | { ok: false; error: string }
   >;
 }
@@ -432,7 +432,9 @@ function resolveClassifierModel(
   if (classifier) {
     return {
       model: classifier,
-      useOpenAIDecisions: classifier.api === "openai-decisions",
+      // Only direct `openai` supports our explicit prompt-cache breakpoint path; other
+      // `openai-decisions` providers (e.g. `github-copilot`) rewrite URLs/headers inside `classify()`.
+      useOpenAIDecisions: classifier.api === "openai-decisions" && classifier.provider === "openai",
     };
   }
   // On Pi <1.7 (before `findOfType` existed), OpenAI's Decisions endpoint still
@@ -579,7 +581,7 @@ export function createFastReviewer(deps?: { fetchImpl?: typeof fetch }): FastRev
           };
         }
 
-        const baseUrl = (model.baseUrl ?? OPENAI_DECISIONS_DEFAULT_BASE_URL).replace(/\/+$/u, "");
+        const baseUrl = (auth.baseUrl ?? model.baseUrl ?? OPENAI_DECISIONS_DEFAULT_BASE_URL).replace(/\/+$/u, "");
         const url = new URL("decisions", `${baseUrl}/`).toString();
         const response = await fetchFn(url, {
           method: "POST",
