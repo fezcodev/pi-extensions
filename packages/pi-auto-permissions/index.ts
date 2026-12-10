@@ -63,6 +63,12 @@ interface ReviewOutcome {
   display?: ReviewDisplayState;
   /** Shown under the status line; defaults to `reason`. */
   detail?: string;
+  /** Suppress the second `▌` detail line (used when metadata is rendered inline on line 1). */
+  omitDetail?: boolean;
+  /** Optional status glyph override (e.g. `⚡`). */
+  glyph?: string;
+  /** Optional muted inline metadata suffix on line 1. */
+  meta?: string;
   /** Present together with `source` when this ending is a recorded denial. */
   verdict?: DenialVerdict;
   source?: DenialSource;
@@ -152,7 +158,12 @@ function callSignalOf(scope: ReviewScope): AbortSignal | undefined {
 
 /** How one guardian review ended, before its verdict is applied. */
 type ReviewAttempt =
-  | { kind: "verdict"; verdict: PermissionVerdict; evidenceKeys: string[] }
+  | {
+    kind: "verdict";
+    verdict: PermissionVerdict;
+    evidenceKeys: string[];
+    fastApproval?: { model: string; pct: number; ms: number };
+  }
   | { kind: "failed"; reason: string; evidenceKeys: string[] }
   | { kind: "cancelled" };
 
@@ -361,7 +372,11 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
       recordDenial(scope, outcome.verdict, outcome.reason, outcome.source, outcome.reviseFirst === true);
     }
     if (outcome.display) {
-      display.show(scope, outcome.display, outcome.detail ?? outcome.reason, true);
+      const detail = outcome.omitDetail ? undefined : (outcome.detail ?? outcome.reason);
+      display.show(scope, outcome.display, detail, true, {
+        ...(outcome.glyph ? { glyph: outcome.glyph } : {}),
+        ...(outcome.meta ? { meta: outcome.meta } : {}),
+      });
     }
     return outcome.block === undefined ? undefined : { block: true, reason: outcome.block };
   }
@@ -655,8 +670,8 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
       let attempt: ReviewAttempt | undefined;
       let shadowFastPromise: Promise<FastReviewResult> | undefined;
 
-      if (fastEligible && fastMode === "active" && fastLabel) {
-        display.show(scope, "waiting", undefined, false, fastLabel);
+      if (fastEligible && fastCfg && fastMode === "active" && fastLabel) {
+        display.show(scope, "waiting", undefined, false, { reviewer: fastLabel });
         let prepared;
         try {
           prepared = reviewer.prepareReview(scope, input);
@@ -677,13 +692,16 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
             const pct = Math.round(fastResult.pApprove * 100);
             attempt = {
               kind: "verdict",
-              verdict: { decision: "approve", reason: `${fastLabel} · ${pct}% · ${fastResult.ms}ms` },
+              verdict: { decision: "approve", reason: `${fastCfg.model} · ${pct}% · ${fastResult.ms}ms` },
               evidenceKeys: prepared.evidenceKeys,
+              fastApproval: { model: fastCfg.model, pct, ms: fastResult.ms },
             };
           }
         }
       } else if (fastEligible && fastMode === "shadow" && fastLabel) {
-        display.show(scope, "waiting", undefined, false, `${defaultReviewerLabel(scope)} + ${fastLabel} (shadow)`);
+        display.show(scope, "waiting", undefined, false, {
+          reviewer: `${defaultReviewerLabel(scope)} + ${fastLabel} (shadow)`,
+        });
         try {
           const prepared = reviewer.prepareReview(scope, input);
           shadowFastPromise = fastReviewer.review(scope, prepared, lifecycleSignal, stop);
@@ -835,6 +853,16 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
       revisions.approved();
       const { toolCallId } = scope.target;
       if (verdict.note && toolCallId) approvalNotes.set(toolCallId, verdict.note);
+      if (outcome.fastApproval) {
+        const { model, pct, ms } = outcome.fastApproval;
+        return settle(scope, {
+          display: "approved",
+          reason: verdict.reason,
+          omitDetail: true,
+          glyph: "⚡",
+          meta: `${model} · ${pct}% · ${ms}ms`,
+        });
+      }
       return settle(scope, {
         display: "approved",
         reason: verdict.reason,

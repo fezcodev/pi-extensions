@@ -14,8 +14,14 @@ import {
 
 const WIDGET_KEY = "auto-permissions";
 
+export interface ReviewDisplayOptions {
+  reviewer?: string;
+  glyph?: string;
+  meta?: string;
+}
+
 export interface ReviewDisplay {
-  show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear?: boolean, reviewer?: string): void;
+  show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear?: boolean, options?: ReviewDisplayOptions): void;
   clear(scope: ReviewScope): void;
   shutdown(ctx: ExtensionContext): void;
 }
@@ -25,6 +31,8 @@ interface Row {
   state: ReviewDisplayState;
   detail?: string;
   reviewer?: string;
+  glyph?: string;
+  meta?: string;
 }
 
 function rowKey(scope: ReviewScope): string {
@@ -121,7 +129,10 @@ export function createReviewDisplay(deps: { isSessionActive: () => boolean }): R
       return {
         render(width: number): string[] {
           const lines = shown
-            ? reviewStatusLines(shown.state, shown.scope.gate.label, reviewer, frameIndex, shown.detail, palette)
+            ? reviewStatusLines(shown.state, shown.scope.gate.label, reviewer, frameIndex, shown.detail, palette, {
+              ...(shown.glyph ? { glyph: shown.glyph } : {}),
+              ...(shown.meta ? { meta: shown.meta } : {}),
+            })
             : reviewSummaryLines(counts, reviewer, frameIndex, palette);
           return lines.map((line) => truncateToWidth(line, Math.max(1, width)));
         },
@@ -142,21 +153,28 @@ export function createReviewDisplay(deps: { isSessionActive: () => boolean }): R
   }
 
   return {
-    show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear = false, reviewer?: string): void {
+    show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear = false, options?: ReviewDisplayOptions): void {
       if (!visible(scope)) return;
       const key = rowKey(scope);
       stopClearTimer();
+      const rowData: Row = {
+        scope,
+        state,
+        detail,
+        reviewer: options?.reviewer,
+        glyph: options?.glyph,
+        meta: options?.meta,
+      };
       if (isActiveReviewState(state)) {
-        active.set(key, { scope, state, detail, reviewer });
+        active.set(key, rowData);
         settled = undefined;
       } else {
         active.delete(key);
-        const row: Row = { scope, state, detail, reviewer };
-        settled = row;
+        settled = rowData;
         if (autoClear) {
           clearWidgetTimer = setTimeout(() => {
             clearWidgetTimer = undefined;
-            if (!deps.isSessionActive() || settled !== row) return;
+            if (!deps.isSessionActive() || settled !== rowData) return;
             settled = undefined;
             render(scope.ctx);
           }, scope.config.ui.resultDisplayMs);

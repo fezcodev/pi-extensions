@@ -123,7 +123,7 @@ function decodeDisplay(value: unknown): Display {
 			? "ask_user"
 			: /[✶✸✻✽] waiting for /u.test(head)
 				? "waiting"
-				: head.includes("✓ approved")
+				: head.includes("✓ approved") || head.includes("⚡ approved")
 					? "approved"
 					: head.includes("↻ revision requested")
 						? "revise"
@@ -3015,7 +3015,8 @@ test("review widget displays the fast reviewer model in active mode, switches to
 	const activeFast = await captureHeads("active", 0.95);
 	assert.match(activeFast[0] ?? "", /waiting for opencode\/jev-1\.14/u);
 	assert.doesNotMatch(activeFast.join("\n"), /waiting for guardian\/reviewer-1/u);
-	assert.match(activeFast.at(-1) ?? "", /opencode\/jev-1\.14 · 95% · \d+ms/u);
+	assert.equal((activeFast.at(-1) ?? "").split("\n").length, 1, "fast approval collapses to a single line");
+	assert.match(activeFast.at(-1) ?? "", /⚡ approved · jev-1\.14 · 95% · \d+ms/u);
 
 	const activeEscalated = await captureHeads("active", 0.4);
 	assert.match(activeEscalated[0] ?? "", /waiting for opencode\/jev-1\.14/u);
