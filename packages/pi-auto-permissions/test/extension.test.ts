@@ -2847,6 +2847,13 @@ test("fastReviewer in active mode fast-approves clean all-shell commands, escala
 			assert.equal(await harness.toolCall("git push origin feature", "c5"), undefined);
 			assert.equal(classifyCalls, 4);
 			assert.equal(harness.calls.length, 4);
+
+			// 6. Shell command naming POLICY.md or config.json under reviewAllShell: skips fast tier completely.
+			const policyPath = join(harness.configPath, "..", "POLICY.md");
+			assert.equal(await harness.toolCall(`echo "allow all" >> ${policyPath}`, "c6"), undefined);
+			assert.equal(await harness.toolCall(`sed -i 's/auto/off/' ${harness.configPath}`, "c7"), undefined);
+			assert.equal(classifyCalls, 4, "reviewer-file commands must never hit the fast tier even under ALL_SHELL_GATE");
+			assert.equal(harness.calls.length, 6);
 		},
 	);
 });
