@@ -1,5 +1,16 @@
 # @hank-warren/pi-auto-permissions
 
+## 0.30.0
+
+### Minor Changes
+
+- Add an opt-in decision-model fast reviewer tier (`fastReviewer`) in front of the full LLM guardian.
+
+  - **Two-tier pure inference (no allowlists):** when enabled, the fast tier evaluates the same `POLICY.md`, instruction files, session environment, and conversation evidence as the full reviewer via six single-prefill questions (`verdict` plus `block_listed`, `prints_possible_secret`, `violates_user_constraint`, `needs_revise`, and `complex_or_mistake`). Off by default until configured.
+  - **Modes and fail-closed escalation:** `shadow` (default when configured) runs the decision model in parallel with the full reviewer, keeps the full reviewer's verdict, and logs comparisons (including `falseApprove`) to `fast-shadow.jsonl`. `active` fast-approves clean `all-shell` commands meeting `minApprove` (default `0.70`) and `maxFlag` (default `0.03`), collapsing fast approvals to a single `⚡ approved` status line, and escalates anything guarded, uncertain, flagged, refused, or errored to the full reviewer. Reviewer-file edits are never fast-reviewed.
+  - **Explicit prompt caching on OpenAI `/v1/decisions`:** for `openai-decisions` models such as `openai/gpt-6-luna`, sends the policy and append-only evidence batches with explicit 30-minute cache breakpoints and keeps the proposed command uncached at the end; other classifier providers fall back to Pi's `modelRegistry.classify()`. Fast-tier calls log usage to `usage.jsonl` under `label: "fast-guardian"`.
+  - **`/auto-permissions` settings menu:** adds `Fast reviewer` (`off` / `shadow` / `active`) and `Fast reviewer model` (searchable picker over available decision models), persisted live without disturbing hand-written config keys.
+
 ## 0.29.4
 
 ### Patch Changes
