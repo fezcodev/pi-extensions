@@ -365,3 +365,54 @@ test("non-OpenAI classifier falls back to public modelRegistry.classify()", asyn
 	assert.equal(classifyCalls, 1);
 	assert.equal(res.kind, "approve");
 });
+
+test("non-openai provider using openai-decisions api routes through modelRegistry.classify()", async () => {
+	let classifyCalls = 0;
+	let fetchCalls = 0;
+	const scope = makeScope(
+		{
+			fastReviewer: {
+				mode: "active",
+				provider: "github-copilot",
+				model: "gpt-6-luna-decisions",
+				minApprove: 0.7,
+				maxFlag: 0.03,
+				timeoutMs: 3000,
+				allShellOnly: true,
+				shadowLog: { enabled: true, path: "/tmp/unused.jsonl" },
+			},
+		},
+		ALL_SHELL_GATE,
+		{
+			findOfType: (_type: string, provider: string, id: string) => ({
+				provider,
+				id,
+				api: "openai-decisions",
+				baseUrl: "https://api.individual.githubcopilot.com",
+				contextWindow: 872_000,
+			}),
+			classify: async () => {
+				classifyCalls++;
+				return {
+					stopReason: "stop",
+					answers: {
+						verdict: { type: "choice", choice: "approve", probabilities: { approve: 0.92, escalate: 0.08 }, confidence: 0.84 },
+						...Object.fromEntries(FAST_FLAG_NAMES.map((name) => [name, { type: "bool", probability: 0.0 }])),
+					},
+					usage: { input: 5000, output: 0, cost: { total: 0.0005 } },
+				};
+			},
+		},
+	);
+
+	const fast = createFastReviewer({
+		fetchImpl: (async () => {
+			fetchCalls++;
+			throw new Error("should not bypass modelRegistry.classify() for github-copilot");
+		}) as typeof fetch,
+	});
+	const res = await fast.review(scope, makePrepared(), new AbortController().signal);
+	assert.equal(fetchCalls, 0);
+	assert.equal(classifyCalls, 1);
+	assert.equal(res.kind, "approve");
+});

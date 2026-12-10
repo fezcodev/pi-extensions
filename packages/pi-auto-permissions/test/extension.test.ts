@@ -2945,7 +2945,8 @@ test("/auto-permissions menu picks a decision model and cycles fast reviewer mod
 		},
 		async (harness) => {
 			const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
-			reg.getAvailableOfType = (type: string) =>
+			// Pi's `ModelRegistry.getAvailableOfType` returns a Promise.
+			reg.getAvailableOfType = async (type: string) =>
 				type === "classifier"
 					? [{ provider: "openai", id: "gpt-6-luna", name: "GPT-6 Luna", contextWindow: 922_000 }]
 					: [];
@@ -2961,6 +2962,37 @@ test("/auto-permissions menu picks a decision model and cycles fast reviewer mod
 				provider: "openai",
 				model: "gpt-6-luna",
 			});
+		},
+	);
+});
+
+test("/auto-permissions fast reviewer model picker survives a rejected getAvailableOfType()", async () => {
+	await withExtension(
+		{
+			rules: [],
+			config: { reviewAllShell: true },
+			custom: async (factory) => {
+				let closed = false;
+				const menu = buildMenuComponent(factory, () => { closed = true; });
+				for (let row = MENU_ROW.enabled; row < MENU_ROW.fastReviewerModel; row += 1) menu.handleInput(KEY_DOWN);
+				menu.handleInput(KEY_ENTER);
+				const lines = menu.render(100).join("\n");
+				assert.match(lines, /No decision models available/u);
+				// Esc exits submenu, second Esc closes settings menu.
+				menu.handleInput("\u001b");
+				menu.handleInput("\u001b");
+				assert.equal(closed, true);
+				return undefined;
+			},
+		},
+		async (harness) => {
+			const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
+			reg.getAvailableOfType = async () => {
+				throw new Error("auth check failed");
+			};
+
+			await harness.sessionStart();
+			await harness.settingsCommand();
 		},
 	);
 });

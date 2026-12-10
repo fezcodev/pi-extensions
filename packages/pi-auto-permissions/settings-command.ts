@@ -221,16 +221,31 @@ export function registerSettingsCommand(
         ctx.ui.notify("Override added for the exact command; the agent may retry it.", "info");
       };
 
+      const classifierRegistry = ctx.modelRegistry as unknown as {
+        getAvailableOfType?: (
+          type: "classifier",
+          provider?: string,
+          options?: { signal?: AbortSignal },
+        ) => Promise<readonly MenuModel[]> | readonly MenuModel[];
+      };
+      // Pi's `ModelRegistry.getAvailableOfType` is async; resolve it before opening the synchronous TUI dialog.
+      let classifierModels: MenuModel[] = [];
+      if (typeof classifierRegistry.getAvailableOfType === "function") {
+        try {
+          const resolved = await classifierRegistry.getAvailableOfType("classifier");
+          if (Array.isArray(resolved)) classifierModels = [...resolved];
+        } catch {
+          classifierModels = [];
+        }
+      }
+
       await ctx.ui.custom<void>((tui, _theme, _keybindings, done) => {
         closeSettings = () => done(undefined);
-        const classifierRegistry = ctx.modelRegistry as unknown as {
-          getAvailableOfType?: (type: "classifier") => MenuModel[];
-        };
         const host: SubmenuHost = {
           getSettings: () => settings,
           commit,
           availableModels: () => ctx.modelRegistry.getAvailable() as MenuModel[],
-          availableClassifierModels: () => classifierRegistry.getAvailableOfType?.("classifier") ?? [],
+          availableClassifierModels: () => classifierModels,
           requestRender: () => tui.requestRender(),
           settingsTheme: getSettingsListTheme(),
           selectTheme: getSelectListTheme(),

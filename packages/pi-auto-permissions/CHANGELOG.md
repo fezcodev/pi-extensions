@@ -1,5 +1,11 @@
 # @hank-warren/pi-auto-permissions
 
+## 0.30.1
+
+### Patch Changes
+
+- Await `modelRegistry.getAvailableOfType("classifier")` before opening `/auto-permissions` so the Fast reviewer model picker no longer crashes with `TypeError: available is not iterable`, and route non-`openai` `openai-decisions` providers (such as `github-copilot`) through `modelRegistry.classify()`.
+
 ## 0.30.0
 
 ### Minor Changes
