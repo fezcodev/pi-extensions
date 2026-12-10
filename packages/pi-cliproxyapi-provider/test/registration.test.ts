@@ -31,6 +31,7 @@ test("uses environment API key placeholder when auth is required", () => {
   assert.deepEqual(registration.config.models?.[0]?.compat, {
     supportsDeveloperRole: true,
     supportsStrictMode: false,
+    sendSessionAffinityHeaders: true,
   });
   assert.equal(registration.config.oauth, undefined);
 });
@@ -60,6 +61,7 @@ test("disables strict mode without changing an explicit Responses API", () => {
 
   assert.deepEqual(registration.config.models?.[0]?.compat, {
     supportsStrictMode: false,
+    sendSessionAffinityHeaders: true,
   });
   assert.equal(registration.config.models?.[0]?.api, "openai-responses");
 });
@@ -92,7 +94,7 @@ function claudeModel(id: string, compat?: ProviderModelConfigLike["compat"]): Pr
   };
 }
 
-test("adds Anthropic adaptive thinking and session affinity compat flags to Claude models only", () => {
+test("adds the Anthropic adaptive thinking compat flag to Claude models only while enabling session affinity on all models", () => {
   const registration = registrationForModels([
     claudeModel("claude-opus-5"),
     claudeModel("0xdev/claude-sonnet-4-6"),
@@ -103,16 +105,22 @@ test("adds Anthropic adaptive thinking and session affinity compat flags to Clau
   const models = registration.config.models ?? [];
   assert.deepEqual(models[0]?.compat, {
     supportsStrictMode: false,
-    forceAdaptiveThinking: true,
     sendSessionAffinityHeaders: true,
+    forceAdaptiveThinking: true,
   });
   assert.deepEqual(models[1]?.compat, {
     supportsStrictMode: false,
+    sendSessionAffinityHeaders: true,
     forceAdaptiveThinking: true,
+  });
+  assert.deepEqual(models[2]?.compat, {
+    supportsStrictMode: false,
     sendSessionAffinityHeaders: true,
   });
-  assert.deepEqual(models[2]?.compat, { supportsStrictMode: false });
-  assert.deepEqual(models[3]?.compat, { supportsStrictMode: false });
+  assert.deepEqual(models[3]?.compat, {
+    supportsStrictMode: false,
+    sendSessionAffinityHeaders: true,
+  });
   assert.equal(models[0]?.api, "anthropic-messages");
   // Registration never adds per-turn effort itself; it comes from pi's native profile.
   assert.equal((models[0]?.compat as Record<string, unknown>).supportsMidConvoEffort, undefined);
