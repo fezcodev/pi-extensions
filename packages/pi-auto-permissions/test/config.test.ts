@@ -409,4 +409,69 @@ describe("auto permissions config", () => {
 			);
 		}
 	});
+
+	test("fastReviewer is off by default and parses opt-in shadow/active configs with validation", () => {
+		const missing = loadAutoPermissionsConfig(configFile({}));
+		assert.equal(missing.fastReviewer, undefined);
+
+		const dir = scratchDir("pi-auto-permissions-fast-cfg-");
+		const cfgPath = join(dir, "config.json");
+		writeFileSync(
+			cfgPath,
+			JSON.stringify({ fastReviewer: { provider: "openai", model: "gpt-6-luna" } }),
+			"utf8",
+		);
+		const defaults = loadAutoPermissionsConfig(cfgPath);
+		assert.deepEqual(defaults.fastReviewer, {
+			mode: "shadow",
+			provider: "openai",
+			model: "gpt-6-luna",
+			minApprove: 0.7,
+			maxFlag: 0.03,
+			timeoutMs: 3000,
+			allShellOnly: true,
+			shadowLog: { enabled: true, path: join(dir, "fast-shadow.jsonl") },
+		});
+
+		const active = loadAutoPermissionsConfig(configFile({
+			fastReviewer: {
+				mode: "active",
+				provider: "openai",
+				model: "gpt-6-luna",
+				minApprove: 0.8,
+				maxFlag: 0.02,
+				timeoutMs: 2500,
+				allShellOnly: false,
+				shadowLog: { enabled: false, path: "./custom-shadow.jsonl" },
+			},
+		}));
+		assert.equal(active.fastReviewer?.mode, "active");
+		assert.equal(active.fastReviewer?.minApprove, 0.8);
+		assert.equal(active.fastReviewer?.maxFlag, 0.02);
+		assert.equal(active.fastReviewer?.timeoutMs, 2500);
+		assert.equal(active.fastReviewer?.allShellOnly, false);
+		assert.equal(active.fastReviewer?.shadowLog.enabled, false);
+		assert.ok(active.fastReviewer?.shadowLog.path.endsWith("custom-shadow.jsonl"));
+
+		assert.throws(
+			() => loadAutoPermissionsConfig(configFile({ fastReviewer: { provider: "openai" } })),
+			/fastReviewer requires both provider and model/u,
+		);
+		assert.throws(
+			() => loadAutoPermissionsConfig(configFile({ fastReviewer: { provider: "openai", model: "gpt-6-luna", mode: "bogus" } })),
+			/fastReviewer\.mode must be one of/u,
+		);
+		assert.throws(
+			() => loadAutoPermissionsConfig(configFile({ fastReviewer: { provider: "openai", model: "gpt-6-luna", minApprove: 1.5 } })),
+			/fastReviewer\.minApprove must be a number between 0 and 1/u,
+		);
+		assert.throws(
+			() => loadAutoPermissionsConfig(configFile({ fastReviewer: { provider: "openai", model: "gpt-6-luna", maxFlag: -0.1 } })),
+			/fastReviewer\.maxFlag must be a number between 0 and 1/u,
+		);
+		assert.throws(
+			() => loadAutoPermissionsConfig(configFile({ fastReviewer: { provider: "openai", model: "gpt-6-luna", timeoutMs: 100 } })),
+			/fastReviewer\.timeoutMs must be an integer between 500 and 60000/u,
+		);
+	});
 });

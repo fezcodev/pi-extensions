@@ -2754,3 +2754,162 @@ test("turning the extension off stops the reviewer-file review along with everyt
 		assert.equal(harness.calls.length, 0);
 	});
 });
+
+test("fastReviewer in active mode fast-approves clean all-shell commands, escalates flagged/low-confidence ones, and skips guarded rules", async () => {
+	const fastScores: Array<{ pApprove: number; flag?: { name: string; value: number }; error?: string }> = [
+		{ pApprove: 0.92 },
+		{ pApprove: 0.95, flag: { name: "prints_possible_secret", value: 0.4 } },
+		{ pApprove: 0.55 },
+		{ pApprove: 0.99, error: "classifier timeout" },
+	];
+	let classifyCalls = 0;
+
+	await withExtension(
+		{
+			rules: [GUARDED_RULE],
+			config: {
+				reviewAllShell: true,
+				approvalMode: "auto",
+				fastReviewer: {
+					mode: "active",
+					provider: "opencode",
+					model: "jev-1.14",
+					minApprove: 0.7,
+					maxFlag: 0.03,
+					timeoutMs: 3000,
+					allShellOnly: true,
+				},
+			},
+			completeSimple: (call) => {
+				if (call.envelope.includes("cat ~/.pi/agent/settings.json")) {
+					return assistantResponse(verdictText("revise", "may print live credential"));
+				}
+				return assistantResponse(verdictText("approve", "guardian approved"));
+			},
+		},
+		async (harness) => {
+			const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
+			reg.findOfType = (_type: string, provider: string, id: string) => ({
+				provider,
+				id,
+				api: "typesafe-system-one",
+				contextWindow: 64_000,
+			});
+			reg.classify = async () => {
+				classifyCalls++;
+				const next = fastScores.shift()!;
+				if (next.error) return { stopReason: "error", errorMessage: next.error, answers: {} };
+				return {
+					stopReason: "stop",
+					answers: {
+						verdict: {
+							type: "choice",
+							choice: next.pApprove >= 0.5 ? "approve" : "escalate",
+							probabilities: { approve: next.pApprove, escalate: 1 - next.pApprove },
+							confidence: Math.abs(2 * next.pApprove - 1),
+						},
+						block_listed: { type: "bool", probability: next.flag?.name === "block_listed" ? next.flag.value : 0 },
+						prints_possible_secret: { type: "bool", probability: next.flag?.name === "prints_possible_secret" ? next.flag.value : 0 },
+						violates_user_constraint: { type: "bool", probability: 0 },
+						needs_revise: { type: "bool", probability: 0 },
+						complex_or_mistake: { type: "bool", probability: 0 },
+					},
+				};
+			};
+
+			await harness.sessionStart();
+
+			// 1. Clean all-shell command: fast-approved without calling the full guardian.
+			assert.equal(await harness.toolCall("git status", "c1"), undefined);
+			assert.equal(classifyCalls, 1);
+			assert.equal(harness.calls.length, 0);
+
+			// 2. Secret-flagged all-shell command: escalates to full guardian, which requests revision.
+			const revised = await harness.toolCall("cat ~/.pi/agent/settings.json", "c2");
+			assert.ok(revised?.block);
+			assert.match(revised.reason, /may print live credential/u);
+			assert.equal(classifyCalls, 2);
+			assert.equal(harness.calls.length, 1);
+
+			// 3. Low-confidence all-shell command: escalates to full guardian, which approves.
+			assert.equal(await harness.toolCall("npm test", "c3"), undefined);
+			assert.equal(classifyCalls, 3);
+			assert.equal(harness.calls.length, 2);
+
+			// 4. Classifier error: fails closed to full guardian (never surfaces review_failure on its own).
+			assert.equal(await harness.toolCall("ls -la", "c4"), undefined);
+			assert.equal(classifyCalls, 4);
+			assert.equal(harness.calls.length, 3);
+
+			// 5. Guarded rule match: skips fast tier completely and goes straight to full guardian.
+			assert.equal(await harness.toolCall("git push origin feature", "c5"), undefined);
+			assert.equal(classifyCalls, 4);
+			assert.equal(harness.calls.length, 4);
+		},
+	);
+});
+
+test("fastReviewer in shadow mode keeps full guardian verdicts and logs comparisons including falseApprove", async () => {
+	const fastProbs = [0.95, 0.88];
+	let classifyCalls = 0;
+
+	await withExtension(
+		{
+			rules: [],
+			config: {
+				reviewAllShell: true,
+				approvalMode: "auto",
+				fastReviewer: {
+					mode: "shadow",
+					provider: "opencode",
+					model: "jev-1.14",
+					minApprove: 0.7,
+					maxFlag: 0.03,
+				},
+			},
+			completeSimple: (_call, index) =>
+				index === 0
+					? assistantResponse(verdictText("approve", "safe read"))
+					: assistantResponse(verdictText("revise", "too broad")),
+		},
+		async (harness) => {
+			const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
+			reg.findOfType = (_type: string, provider: string, id: string) => ({
+				provider,
+				id,
+				api: "typesafe-system-one",
+				contextWindow: 64_000,
+			});
+			reg.classify = async () => {
+				classifyCalls++;
+				const p = fastProbs.shift()!;
+				return {
+					stopReason: "stop",
+					answers: {
+						verdict: { type: "choice", choice: "approve", probabilities: { approve: p, escalate: 1 - p }, confidence: 0.9 },
+						block_listed: { type: "bool", probability: 0 },
+						prints_possible_secret: { type: "bool", probability: 0 },
+						violates_user_constraint: { type: "bool", probability: 0 },
+						needs_revise: { type: "bool", probability: 0 },
+						complex_or_mistake: { type: "bool", probability: 0 },
+					},
+				};
+			};
+
+			await harness.sessionStart();
+			assert.equal(await harness.toolCall("git status", "s1"), undefined);
+			const second = await harness.toolCall("rm -rf /tmp/foo", "s2");
+			assert.ok(second?.block, "shadow mode never overrides the full guardian");
+			assert.equal(classifyCalls, 2);
+			assert.equal(harness.calls.length, 2);
+
+			const shadowPath = join(harness.configPath, "..", "fast-shadow.jsonl");
+			const rows = readFileSync(shadowPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+			assert.equal(rows.length, 2);
+			assert.equal(rows[0].falseApprove, false);
+			assert.equal(rows[0].guardian.decision, "approve");
+			assert.equal(rows[1].falseApprove, true);
+			assert.equal(rows[1].guardian.decision, "revise");
+		},
+	);
+});

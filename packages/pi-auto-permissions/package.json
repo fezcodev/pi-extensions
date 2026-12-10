@@ -72,6 +72,8 @@
     "review-scope.ts",
     "session-overrides.ts",
     "guardian-reviewer.ts",
+    "fast-reviewer.ts",
+    "fast-shadow-log.ts",
     "settings-command.ts",
     "README.md",
     "LICENSE",

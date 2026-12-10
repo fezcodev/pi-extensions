@@ -35,6 +35,8 @@ import { RemotePrompts, type RemotePromptHandle } from "./remote-answers.js";
 import { createReviewDisplay } from "./review-display.js";
 import { createSessionOverrides } from "./session-overrides.js";
 import { createGuardianReviewer, isRetryableReviewFailure } from "./guardian-reviewer.js";
+import { createFastReviewer, isFastReviewEligible, type FastReviewResult } from "./fast-reviewer.js";
+import { appendFastShadowRecord, buildFastShadowRecord } from "./fast-shadow-log.js";
 import { detectHcTerminal, hcTerminalFromEnv, type HcTerminal } from "./hc-terminal.js";
 import type { InstructionFile } from "./instruction-files.js";
 import { registerSettingsCommand } from "./settings-command.js";
@@ -305,6 +307,7 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
   // it, and nothing else touches it.
   let instructionFiles: readonly InstructionFile[] | undefined;
   const reviewer = createGuardianReviewer({ overrides, hcTerminal: () => hcTerminal, instructionFiles: () => instructionFiles });
+  const fastReviewer = createFastReviewer();
   const display = createReviewDisplay({ isSessionActive: () => !reviewer.lifecycleSignal.aborted });
 
   /**
@@ -407,7 +410,43 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
    * the next reviews start cold.
    */
   function discardLineageIfTurnCancelled(scope: ReviewScope): void {
-    if (reviewCancelled(scope.ctx.signal)) reviewer.discardLineage();
+    if (reviewCancelled(scope.ctx.signal)) {
+      reviewer.discardLineage();
+      fastReviewer.reset();
+    }
+  }
+
+  function recordFastShadow(
+    scope: ReviewScope,
+    fastResult: FastReviewResult,
+    guardianAttempt: Exclude<ReviewAttempt, { kind: "cancelled" }>,
+  ): void {
+    const cfg = scope.config.fastReviewer;
+    if (!cfg || cfg.mode !== "shadow" || !cfg.shadowLog.enabled) return;
+    if (fastResult.kind === "cancelled") return;
+    try {
+      appendFastShadowRecord(cfg.shadowLog.path, buildFastShadowRecord({
+        sessionId: scope.ctx.sessionManager.getSessionId(),
+        cwd: scope.ctx.cwd,
+        tool: scope.target.toolName,
+        gate: { label: scope.gate.label, group: scope.gate.group },
+        command: scope.command,
+        fast: {
+          provider: cfg.provider,
+          model: cfg.model,
+          wouldApprove: fastResult.kind === "approve",
+          ms: fastResult.ms,
+          ...(fastResult.pApprove !== undefined ? { pApprove: fastResult.pApprove } : {}),
+          ...(fastResult.flags !== undefined ? { flags: fastResult.flags } : {}),
+          ...(fastResult.kind === "escalate" && fastResult.error !== undefined ? { error: fastResult.error } : {}),
+        },
+        guardian: guardianAttempt.kind === "verdict"
+          ? { decision: guardianAttempt.verdict.decision, reason: guardianAttempt.verdict.reason }
+          : { decision: "failed", reason: guardianAttempt.reason },
+      }));
+    } catch {
+      // Shadow logging is best-effort observability.
+    }
   }
 
   function cancelledAfterAwait(scope: ReviewScope, lifecycleSignal: AbortSignal): BlockResult | undefined {
@@ -606,33 +645,89 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
     try {
       if (lifecycleStale() || reviewCancelled(callSignal) || abandoned()) return drop();
       display.show(scope, "waiting");
-      // Collected synchronously right before the review collects the same
-      // stream, so the keys describe exactly what the guardian judged.
-      const keys = evidenceKeys(scope);
-      let attempt: ReviewAttempt;
-      try {
-        // The reviewer already follows the turn signal. A codemode call whose
-        // script ended, or an early review nobody will take, cancels its
-        // request and gives its slot back at once.
-        const stop = scope.callSignal && abandon
-          ? AbortSignal.any([scope.callSignal, abandon])
-          : scope.callSignal ?? abandon;
-        const once = () => {
-          const review = reviewer.review(scope, input, stop);
-          return stop ? untilAborted(review, stop) : review;
-        };
-        let verdict: PermissionVerdict;
+      const stop = scope.callSignal && abandon
+        ? AbortSignal.any([scope.callSignal, abandon])
+        : scope.callSignal ?? abandon;
+      const fastEligible = isFastReviewEligible(scope);
+      const fastMode = config.fastReviewer?.mode;
+
+      let attempt: ReviewAttempt | undefined;
+      let shadowFastPromise: Promise<FastReviewResult> | undefined;
+
+      if (fastEligible && fastMode === "active") {
+        let prepared;
         try {
-          verdict = await once();
+          prepared = reviewer.prepareReview(scope, input);
         } catch (error) {
-          // One more try when the failure is the kind a second request fixes.
-          if (!isRetryableReviewFailure(error) || lifecycleStale() || reviewCancelled(callSignal) || abandoned()) throw error;
-          verdict = await once();
+          reviewer.discardLineage();
+          attempt = {
+            kind: "failed",
+            reason: error instanceof Error ? error.message : String(error),
+            evidenceKeys: evidenceKeys(scope),
+          };
         }
-        if (!lifecycleStale() && reviewCancelled(ctx.signal)) reviewer.discardLineage();
-        attempt = { kind: "verdict", verdict, evidenceKeys: keys };
-      } catch (error) {
-        attempt = { kind: "failed", reason: error instanceof Error ? error.message : String(error), evidenceKeys: keys };
+        if (prepared) {
+          const fastResult = await fastReviewer.review(scope, prepared, lifecycleSignal, stop);
+          if (fastResult.kind === "cancelled" || lifecycleStale() || reviewCancelled(callSignal) || abandoned()) {
+            return drop();
+          }
+          if (fastResult.kind === "approve") {
+            attempt = {
+              kind: "verdict",
+              verdict: { decision: "approve", reason: fastResult.reason },
+              evidenceKeys: prepared.evidenceKeys,
+            };
+          }
+        }
+      } else if (fastEligible && fastMode === "shadow") {
+        try {
+          const prepared = reviewer.prepareReview(scope, input);
+          shadowFastPromise = fastReviewer.review(scope, prepared, lifecycleSignal, stop);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          shadowFastPromise = Promise.resolve({ kind: "escalate", reason, error: reason, ms: 0 });
+        }
+      }
+
+      if (!attempt) {
+        // Collected synchronously right before the review collects the same
+        // stream, so the keys describe exactly what the guardian judged.
+        const keys = evidenceKeys(scope);
+        try {
+          // The reviewer already follows the turn signal. A codemode call whose
+          // script ended, or an early review nobody will take, cancels its
+          // request and gives its slot back at once.
+          const once = () => {
+            const review = reviewer.review(scope, input, stop);
+            return stop ? untilAborted(review, stop) : review;
+          };
+          let verdict: PermissionVerdict;
+          try {
+            verdict = await once();
+          } catch (error) {
+            // One more try when the failure is the kind a second request fixes.
+            if (!isRetryableReviewFailure(error) || lifecycleStale() || reviewCancelled(callSignal) || abandoned()) throw error;
+            verdict = await once();
+          }
+          if (!lifecycleStale() && reviewCancelled(ctx.signal)) {
+            reviewer.discardLineage();
+            fastReviewer.reset();
+          }
+          attempt = { kind: "verdict", verdict, evidenceKeys: keys };
+        } catch (error) {
+          attempt = { kind: "failed", reason: error instanceof Error ? error.message : String(error), evidenceKeys: keys };
+        }
+      }
+
+      if (lifecycleStale() || reviewCancelled(callSignal) || abandoned()) {
+        shadowFastPromise?.catch(() => undefined);
+        return drop();
+      }
+      if (shadowFastPromise && attempt.kind !== "cancelled") {
+        const fastResult = await shadowFastPromise;
+        if (!lifecycleStale() && !reviewCancelled(callSignal) && !abandoned()) {
+          recordFastShadow(scope, fastResult, attempt);
+        }
       }
       if (lifecycleStale() || reviewCancelled(callSignal) || abandoned()) return drop();
       // An early sibling review now waits for Pi to reach its call.
@@ -1063,6 +1158,7 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
   pi.on("session_shutdown", async (_event, ctx) => {
     resetCallTracking();
     reviewer.endSession();
+    fastReviewer.reset();
     display.shutdown(ctx);
     setHerdrBlocked(pi, false);
   });
@@ -1094,6 +1190,7 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
     if (config) showApprovalMode(ctx, approvalModeOf(config));
     reviseFirst.clear();
     reviewer.startSession(ctx.cwd);
+    fastReviewer.reset();
     overrides.restore(ctx.sessionManager.getBranch());
     trustedGroups = ctx.isProjectTrusted() ? loadTrustedGroups(ctx.cwd) : new Set();
   });

@@ -18,6 +18,15 @@ export const MIN_REVIEWER_TIMEOUT_MS = 1_000;
 export const MAX_REVIEWER_TIMEOUT_MS = 300_000;
 export const DEFAULT_REVIEW_CONCURRENCY = 4;
 
+export const FAST_REVIEWER_MODES = ["off", "shadow", "active"] as const;
+export type FastReviewerMode = typeof FAST_REVIEWER_MODES[number];
+export const DEFAULT_FAST_REVIEWER_MODE: FastReviewerMode = "shadow";
+export const DEFAULT_FAST_REVIEWER_MIN_APPROVE = 0.70;
+export const DEFAULT_FAST_REVIEWER_MAX_FLAG = 0.03;
+export const DEFAULT_FAST_REVIEWER_TIMEOUT_MS = 3_000;
+export const MIN_FAST_REVIEWER_TIMEOUT_MS = 500;
+export const MAX_FAST_REVIEWER_TIMEOUT_MS = 60_000;
+
 /**
  * What happens when the guardian cannot approve a command on its own:
  * - `auto`: block it with the guardian's reason so the agent keeps working and
@@ -48,6 +57,24 @@ export interface AutoPermissionsConfig {
     model: string;
     reasoningEffort: ReasoningEffort;
     timeoutMs: number;
+  };
+  /**
+   * Optional decision-model fast tier in front of the full LLM reviewer.
+   * Off unless configured: only high-confidence approvals bypass the full
+   * reviewer; anything uncertain, flagged, guarded, or errored escalates.
+   */
+  fastReviewer?: {
+    mode: FastReviewerMode;
+    provider: string;
+    model: string;
+    minApprove: number;
+    maxFlag: number;
+    timeoutMs: number;
+    allShellOnly: boolean;
+    shadowLog: {
+      enabled: boolean;
+      path: string;
+    };
   };
   systemPrompt: string;
   systemPromptSource: SystemPromptSource;
@@ -130,6 +157,7 @@ export interface AutoPermissionsConfig {
 }
 
 export type ReviewerConfig = NonNullable<AutoPermissionsConfig["reviewer"]>;
+export type FastReviewerConfig = NonNullable<AutoPermissionsConfig["fastReviewer"]>;
 
 interface RuleInput {
   pattern?: unknown;
@@ -186,6 +214,14 @@ function boundedInteger(value: unknown, fallback: number, min: number, max: numb
     throw new Error(`${name} must be an integer between ${min} and ${max}`);
   }
   return Number(v);
+}
+
+function boundedProbability(value: unknown, fallback: number, min: number, max: number, name: string): number {
+  const v = value === undefined ? fallback : value;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) {
+    throw new Error(`${name} must be a number between ${min} and ${max}`);
+  }
+  return v;
 }
 
 function optionalBoolean(value: unknown, name: string): boolean | undefined {
@@ -354,6 +390,61 @@ function resolveReviewer(raw: Record<string, unknown>): AutoPermissionsConfig["r
   return { provider, model, reasoningEffort, timeoutMs };
 }
 
+function resolveFastReviewer(
+  raw: Record<string, unknown>,
+  configFilePath: string,
+): AutoPermissionsConfig["fastReviewer"] {
+  const block = objectBlock(raw.fastReviewer, "fastReviewer");
+  if (!block) return undefined;
+  const rawMode = block.mode === undefined ? DEFAULT_FAST_REVIEWER_MODE : block.mode;
+  if (!(FAST_REVIEWER_MODES as readonly unknown[]).includes(rawMode)) {
+    throw new Error(`fastReviewer.mode must be one of ${FAST_REVIEWER_MODES.join(", ")}`);
+  }
+  const provider = optionalString(block.provider, "fastReviewer.provider");
+  const model = optionalString(block.model, "fastReviewer.model");
+  if (!provider || !model) throw new Error("fastReviewer requires both provider and model");
+  const minApprove = boundedProbability(
+    block.minApprove,
+    DEFAULT_FAST_REVIEWER_MIN_APPROVE,
+    0,
+    1,
+    "fastReviewer.minApprove",
+  );
+  const maxFlag = boundedProbability(
+    block.maxFlag,
+    DEFAULT_FAST_REVIEWER_MAX_FLAG,
+    0,
+    1,
+    "fastReviewer.maxFlag",
+  );
+  const timeoutMs = boundedInteger(
+    block.timeoutMs,
+    DEFAULT_FAST_REVIEWER_TIMEOUT_MS,
+    MIN_FAST_REVIEWER_TIMEOUT_MS,
+    MAX_FAST_REVIEWER_TIMEOUT_MS,
+    "fastReviewer.timeoutMs",
+  );
+  const allShellOnly = optionalBoolean(block.allShellOnly, "fastReviewer.allShellOnly") ?? true;
+  const defaultShadowPath = resolve(dirname(configFilePath), "fast-shadow.jsonl");
+  const shadowBlock = objectBlock(block.shadowLog, "fastReviewer.shadowLog");
+  const shadowEnabled = shadowBlock
+    ? (optionalBoolean(shadowBlock.enabled, "fastReviewer.shadowLog.enabled") ?? true)
+    : true;
+  const shadowPathRaw = shadowBlock ? optionalString(shadowBlock.path, "fastReviewer.shadowLog.path") : undefined;
+  const shadowPath = shadowPathRaw ? resolveConfigRelativePath(shadowPathRaw, configFilePath) : defaultShadowPath;
+
+  return {
+    mode: rawMode as FastReviewerMode,
+    provider,
+    model,
+    minApprove,
+    maxFlag,
+    timeoutMs,
+    allShellOnly,
+    shadowLog: { enabled: shadowEnabled, path: shadowPath },
+  };
+}
+
 export function loadAutoPermissionsConfig(path = autoPermissionsConfigPath()): AutoPermissionsConfig {
   const raw = readObject(path);
   optionalBoolean(raw.enabled, "enabled");
@@ -374,6 +465,7 @@ export function loadAutoPermissionsConfig(path = autoPermissionsConfigPath()): A
     enabled: raw.enabled !== false,
     approvalMode: approvalMode as ApprovalMode,
     reviewer: resolveReviewer(raw),
+    fastReviewer: resolveFastReviewer(raw, path),
     systemPrompt: prompt.prompt,
     systemPromptSource: prompt.source,
     reviewEvidence: resolveReviewEvidence(raw),
