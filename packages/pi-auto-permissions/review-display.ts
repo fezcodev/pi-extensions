@@ -15,7 +15,7 @@ import {
 const WIDGET_KEY = "auto-permissions";
 
 export interface ReviewDisplay {
-  show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear?: boolean): void;
+  show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear?: boolean, reviewer?: string): void;
   clear(scope: ReviewScope): void;
   shutdown(ctx: ExtensionContext): void;
 }
@@ -24,13 +24,14 @@ interface Row {
   scope: ReviewScope;
   state: ReviewDisplayState;
   detail?: string;
+  reviewer?: string;
 }
 
 function rowKey(scope: ReviewScope): string {
   return scope.target.toolCallId ?? `command:${scope.command}`;
 }
 
-function reviewerLabel(scope: ReviewScope): string {
+export function defaultReviewerLabel(scope: ReviewScope): string {
   const { ctx, config } = scope;
   return config.reviewer
     ? `${config.reviewer.provider}/${config.reviewer.model}`
@@ -82,7 +83,7 @@ export function createReviewDisplay(deps: { isSessionActive: () => boolean }): R
       return;
     }
     const latest = rows.at(-1) ?? settled!;
-    const reviewer = reviewerLabel(latest.scope);
+    const reviewer = latest.reviewer ?? defaultReviewerLabel(latest.scope);
     const counts: ReviewSummaryCounts = { waiting: 0, queued: 0, askUser: 0 };
     for (const row of rows) {
       if (row.state === "waiting") counts.waiting += 1;
@@ -141,16 +142,16 @@ export function createReviewDisplay(deps: { isSessionActive: () => boolean }): R
   }
 
   return {
-    show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear = false): void {
+    show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear = false, reviewer?: string): void {
       if (!visible(scope)) return;
       const key = rowKey(scope);
       stopClearTimer();
       if (isActiveReviewState(state)) {
-        active.set(key, { scope, state, detail });
+        active.set(key, { scope, state, detail, reviewer });
         settled = undefined;
       } else {
         active.delete(key);
-        const row: Row = { scope, state, detail };
+        const row: Row = { scope, state, detail, reviewer };
         settled = row;
         if (autoClear) {
           clearWidgetTimer = setTimeout(() => {

@@ -32,7 +32,7 @@ import { classifyCommand } from "./classify.js";
 import type { PermissionVerdict, ReviewEvidenceRecord } from "./review.js";
 import { promptSelect, setHerdrBlocked } from "./prompt-select.js";
 import { RemotePrompts, type RemotePromptHandle } from "./remote-answers.js";
-import { createReviewDisplay } from "./review-display.js";
+import { createReviewDisplay, defaultReviewerLabel } from "./review-display.js";
 import { createSessionOverrides } from "./session-overrides.js";
 import { createGuardianReviewer, isRetryableReviewFailure } from "./guardian-reviewer.js";
 import { createFastReviewer, isFastReviewEligible, type FastReviewResult } from "./fast-reviewer.js";
@@ -644,17 +644,19 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
     }
     try {
       if (lifecycleStale() || reviewCancelled(callSignal) || abandoned()) return drop();
-      display.show(scope, "waiting");
       const stop = scope.callSignal && abandon
         ? AbortSignal.any([scope.callSignal, abandon])
         : scope.callSignal ?? abandon;
       const fastEligible = isFastReviewEligible(scope);
-      const fastMode = config.fastReviewer?.mode;
+      const fastCfg = config.fastReviewer;
+      const fastMode = fastCfg?.mode;
+      const fastLabel = fastCfg ? `${fastCfg.provider}/${fastCfg.model}` : undefined;
 
       let attempt: ReviewAttempt | undefined;
       let shadowFastPromise: Promise<FastReviewResult> | undefined;
 
-      if (fastEligible && fastMode === "active") {
+      if (fastEligible && fastMode === "active" && fastLabel) {
+        display.show(scope, "waiting", undefined, false, fastLabel);
         let prepared;
         try {
           prepared = reviewer.prepareReview(scope, input);
@@ -674,12 +676,13 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
           if (fastResult.kind === "approve") {
             attempt = {
               kind: "verdict",
-              verdict: { decision: "approve", reason: fastResult.reason },
+              verdict: { decision: "approve", reason: `${fastLabel}: ${fastResult.reason}` },
               evidenceKeys: prepared.evidenceKeys,
             };
           }
         }
-      } else if (fastEligible && fastMode === "shadow") {
+      } else if (fastEligible && fastMode === "shadow" && fastLabel) {
+        display.show(scope, "waiting", undefined, false, `${defaultReviewerLabel(scope)} + ${fastLabel} (shadow)`);
         try {
           const prepared = reviewer.prepareReview(scope, input);
           shadowFastPromise = fastReviewer.review(scope, prepared, lifecycleSignal, stop);
@@ -690,6 +693,10 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
       }
 
       if (!attempt) {
+        // Show the full guardian label (in shadow mode the combined label is already displayed).
+        if (!(fastEligible && fastMode === "shadow" && fastLabel)) {
+          display.show(scope, "waiting");
+        }
         // Collected synchronously right before the review collects the same
         // stream, so the keys describe exactly what the guardian judged.
         const keys = evidenceKeys(scope);

@@ -2957,3 +2957,70 @@ test("/auto-permissions menu picks a decision model and cycles fast reviewer mod
 		},
 	);
 });
+
+test("review widget displays the fast reviewer model in active mode, switches to full reviewer on escalation, and shows both in shadow mode", async () => {
+	const captureHeads = async (mode: "active" | "shadow", pApprove: number) => {
+		const heads: string[] = [];
+		await withExtension(
+			{
+				rules: [],
+				config: {
+					reviewAllShell: true,
+					approvalMode: "auto",
+					fastReviewer: { mode, provider: "opencode", model: "jev-1.14", minApprove: 0.7, maxFlag: 0.03 },
+				},
+				completeSimple: () => assistantResponse(verdictText("approve", "guardian ok")),
+			},
+			async (harness) => {
+				const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
+				reg.findOfType = (_type: string, provider: string, id: string) => ({
+					provider,
+					id,
+					api: "typesafe-system-one",
+					contextWindow: 64_000,
+				});
+				reg.classify = async () => ({
+					stopReason: "stop",
+					answers: {
+						verdict: { type: "choice", choice: pApprove >= 0.5 ? "approve" : "escalate", probabilities: { approve: pApprove, escalate: 1 - pApprove }, confidence: 0.8 },
+						block_listed: { type: "bool", probability: 0 },
+						prints_possible_secret: { type: "bool", probability: 0 },
+						violates_user_constraint: { type: "bool", probability: 0 },
+						needs_revise: { type: "bool", probability: 0 },
+						complex_or_mistake: { type: "bool", probability: 0 },
+					},
+				});
+
+				const ui = (harness.ctx as unknown as { ui: { setWidget: (k: string, v: unknown, o?: unknown) => void } }).ui;
+				const orig = ui.setWidget.bind(ui);
+				ui.setWidget = (k, v, o) => {
+					if (typeof v === "function") {
+						const comp = (v as (tui: unknown, theme: unknown) => { render(w: number): string[]; dispose?(): void })(
+							{ requestRender() {}, terminal: { rows: 24 } },
+							PLAIN_THEME,
+						);
+						heads.push(comp.render(200).join("\n"));
+						comp.dispose?.();
+					}
+					orig(k, v, o);
+				};
+
+				await harness.sessionStart();
+				await harness.toolCall("git status", "w1");
+			},
+		);
+		return heads;
+	};
+
+	const activeFast = await captureHeads("active", 0.95);
+	assert.match(activeFast[0] ?? "", /waiting for opencode\/jev-1\.14/u);
+	assert.doesNotMatch(activeFast.join("\n"), /waiting for guardian\/reviewer-1/u);
+	assert.match(activeFast.at(-1) ?? "", /opencode\/jev-1\.14: fast-approved/u);
+
+	const activeEscalated = await captureHeads("active", 0.4);
+	assert.match(activeEscalated[0] ?? "", /waiting for opencode\/jev-1\.14/u);
+	assert.match(activeEscalated[1] ?? "", /waiting for guardian\/reviewer-1/u);
+
+	const shadowHeads = await captureHeads("shadow", 0.95);
+	assert.match(shadowHeads[0] ?? "", /waiting for guardian\/reviewer-1 \+ opencode\/jev-1\.14 \(shadow\)/u);
+});
