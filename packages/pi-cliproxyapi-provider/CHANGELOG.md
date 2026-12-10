@@ -1,5 +1,11 @@
 # @hank-warren/pi-cliproxyapi-provider
 
+## 0.7.1
+
+### Patch Changes
+
+- Enable `sendSessionAffinityHeaders` on Claude (`anthropic-messages`) models so Pi sends `x-session-affinity` on every turn, letting CLIProxyAPI pin session identity, continuity state, credential affinity, and `currentDate` reminders per Pi session instead of hashing message deltas.
+
 ## 0.7.0
 
 ### Minor Changes

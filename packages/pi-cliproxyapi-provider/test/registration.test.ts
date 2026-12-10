@@ -92,7 +92,7 @@ function claudeModel(id: string, compat?: ProviderModelConfigLike["compat"]): Pr
   };
 }
 
-test("adds the Anthropic adaptive thinking compat flag to Claude models only", () => {
+test("adds Anthropic adaptive thinking and session affinity compat flags to Claude models only", () => {
   const registration = registrationForModels([
     claudeModel("claude-opus-5"),
     claudeModel("0xdev/claude-sonnet-4-6"),
@@ -104,10 +104,12 @@ test("adds the Anthropic adaptive thinking compat flag to Claude models only", (
   assert.deepEqual(models[0]?.compat, {
     supportsStrictMode: false,
     forceAdaptiveThinking: true,
+    sendSessionAffinityHeaders: true,
   });
   assert.deepEqual(models[1]?.compat, {
     supportsStrictMode: false,
     forceAdaptiveThinking: true,
+    sendSessionAffinityHeaders: true,
   });
   assert.deepEqual(models[2]?.compat, { supportsStrictMode: false });
   assert.deepEqual(models[3]?.compat, { supportsStrictMode: false });
@@ -125,6 +127,7 @@ test("keeps per-turn effort that the provider model already carries", () => {
     supportsMidConvoEffort: true,
     supportsStrictMode: false,
     forceAdaptiveThinking: true,
+    sendSessionAffinityHeaders: true,
   });
 });
 
@@ -158,6 +161,7 @@ test("preserves a pre-existing per-model compat value on Claude models", () => {
     supportsLongCacheRetention: true,
     supportsStrictMode: false,
     forceAdaptiveThinking: true,
+    sendSessionAffinityHeaders: true,
   });
 });
 
