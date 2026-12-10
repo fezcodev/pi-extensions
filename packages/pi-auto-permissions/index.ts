@@ -674,9 +674,10 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
             return drop();
           }
           if (fastResult.kind === "approve") {
+            const pct = Math.round(fastResult.pApprove * 100);
             attempt = {
               kind: "verdict",
-              verdict: { decision: "approve", reason: `${fastLabel}: ${fastResult.reason}` },
+              verdict: { decision: "approve", reason: `${fastLabel} · ${pct}% · ${fastResult.ms}ms` },
               evidenceKeys: prepared.evidenceKeys,
             };
           }
