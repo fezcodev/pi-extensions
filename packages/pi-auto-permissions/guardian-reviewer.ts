@@ -178,6 +178,15 @@ function cwdInstructionFiles(cwd: string): InstructionFile[] {
   return [];
 }
 
+export interface PreparedReviewContext {
+  mainSessionId: string;
+  systemPrompt: string;
+  evidence: ReviewEvidenceRecord[];
+  evidenceKeys: string[];
+  request: Parameters<typeof buildReviewEnvelope>[1];
+  subagent: boolean;
+}
+
 export interface GuardianReviewer {
   /**
    * Review one gated command; throws when the review could not be made.
@@ -186,6 +195,8 @@ export interface GuardianReviewer {
    * failed exchange, that leaves the reviewer lineage in place.
    */
   review(scope: ReviewScope, input: Record<string, unknown>, stop?: AbortSignal): Promise<PermissionVerdict>;
+  /** Build the shared policy prompt, evidence stream, and request payload for one review. */
+  prepareReview(scope: ReviewScope, input: Record<string, unknown>): PreparedReviewContext;
   /** The evidence this reviewer would send, for the evaluation log to record. */
   collectEvidence(scope: ReviewScope): ReviewEvidenceRecord[];
   discardLineage(): void;
@@ -294,46 +305,18 @@ export function createGuardianReviewer(
     );
   }
 
-  async function review(
-    scope: ReviewScope,
-    input: Record<string, unknown>,
-    stop?: AbortSignal,
-  ): Promise<PermissionVerdict> {
+  function prepareReview(scope: ReviewScope, input: Record<string, unknown>): PreparedReviewContext {
     const { ctx, config, gate } = scope;
-    const toolName = scope.target.toolName;
-    const toolCallId = scope.target.toolCallId;
-    const signal = ctx.signal;
-    const stopped = () => stop?.aborted === true;
-    const model = config.reviewer
-      ? ctx.modelRegistry.find(config.reviewer.provider, config.reviewer.model)
-      : ctx.model;
-    if (!model) {
-      discardReviewerLineage();
-      const requested = config.reviewer
-        ? `${config.reviewer.provider}/${config.reviewer.model}`
-        : "the active model";
-      throw new Error(`review model not found: ${requested}`);
-    }
-    const reasoning = config.reviewer?.reasoningEffort ?? DEFAULT_REVIEWER_REASONING_EFFORT;
-    const timeoutMs = config.reviewer?.timeoutMs ?? DEFAULT_REVIEWER_TIMEOUT_MS;
-
     const mainSessionId = ctx.sessionManager.getSessionId();
-    let userPolicySection: string;
-    let instructionsSection: string | undefined;
-    try {
-      const files = reviewerFiles();
-      userPolicySection = policySection(files, readPolicy(files.policy));
-      instructionsSection = config.reviewEvidence.projectInstructions
-        ? instructionFilesSection(contextInstructionFiles(
-          deps.instructionFiles?.() ?? cwdInstructionFiles(ctx.cwd),
-          getAgentDir(),
-          ctx.isProjectTrusted(),
-        ))
-        : undefined;
-    } catch (error) {
-      discardReviewerLineage();
-      throw error;
-    }
+    const files = reviewerFiles();
+    const userPolicySection = policySection(files, readPolicy(files.policy));
+    const instructionsSection = config.reviewEvidence.projectInstructions
+      ? instructionFilesSection(contextInstructionFiles(
+        deps.instructionFiles?.() ?? cwdInstructionFiles(ctx.cwd),
+        getAgentDir(),
+        ctx.isProjectTrusted(),
+      ))
+      : undefined;
     const subagentContext = detectSubagentContext(ctx.cwd);
     const unattended = detectUnattended();
     const basePolicyPrompt = [
@@ -361,16 +344,11 @@ export function createGuardianReviewer(
     ].join("\n\n");
     // The files go last: policy stays contiguous, and the long file text ends the prompt.
     const systemPrompt = [policyPrompt, userPolicySection, ...(instructionsSection ? [instructionsSection] : [])].join("\n\n");
-    const fingerprint = reviewerFingerprint(mainSessionId, model, config, systemPrompt, reasoning);
-    // Collected before the first await: callers snapshot the same stream right
-    // before calling, and rely on it describing what the guardian judged.
     const evidence = collectEvidence(scope);
     const evidenceKeys = evidence.map((record) => record.key);
-    const budget = reviewContextBudget(model.contextWindow);
-
     const hcTerminalId = deps.hcTerminal?.()?.id;
     const request = {
-      tool: toolName,
+      tool: scope.target.toolName,
       input,
       cwd: ctx.cwd,
       gate: gate.label,
@@ -379,6 +357,47 @@ export function createGuardianReviewer(
       ...(hcTerminalId ? { hcTerminal: hcTerminalId } : {}),
       ...(scope.target.scriptToolCallId ? { issuedByScript: scope.target.scriptToolCallId } : {}),
     };
+    return {
+      mainSessionId,
+      systemPrompt,
+      evidence,
+      evidenceKeys,
+      request,
+      subagent: subagentContext !== undefined,
+    };
+  }
+
+  async function review(
+    scope: ReviewScope,
+    input: Record<string, unknown>,
+    stop?: AbortSignal,
+  ): Promise<PermissionVerdict> {
+    const { ctx, config } = scope;
+    const signal = ctx.signal;
+    const stopped = () => stop?.aborted === true;
+    const model = config.reviewer
+      ? ctx.modelRegistry.find(config.reviewer.provider, config.reviewer.model)
+      : ctx.model;
+    if (!model) {
+      discardReviewerLineage();
+      const requested = config.reviewer
+        ? `${config.reviewer.provider}/${config.reviewer.model}`
+        : "the active model";
+      throw new Error(`review model not found: ${requested}`);
+    }
+    const reasoning = config.reviewer?.reasoningEffort ?? DEFAULT_REVIEWER_REASONING_EFFORT;
+    const timeoutMs = config.reviewer?.timeoutMs ?? DEFAULT_REVIEWER_TIMEOUT_MS;
+
+    let prepared: PreparedReviewContext;
+    try {
+      prepared = prepareReview(scope, input);
+    } catch (error) {
+      discardReviewerLineage();
+      throw error;
+    }
+    const { mainSessionId, systemPrompt, evidence, evidenceKeys, request, subagent } = prepared;
+    const fingerprint = reviewerFingerprint(mainSessionId, model, config, systemPrompt, reasoning);
+    const budget = reviewContextBudget(model.contextWindow);
     const makeUserMessage = (records: readonly ReviewEvidenceRecord[], mode: "full" | "delta"): Message => ({
       role: "user",
       content: [{ type: "text", text: buildReviewEnvelope(records, request, mode) }],
@@ -483,7 +502,7 @@ export function createGuardianReviewer(
       if (response.stopReason === "error") {
         throw new Error(response.errorMessage ?? "reviewer request failed");
       }
-      recordReviewerUsage(config, model, response.usage, subagentContext !== undefined);
+      recordReviewerUsage(config, model, response.usage, subagent);
       const verdict = parsePermissionVerdict(assistantText(response.content));
       if (lifecycleSignal.aborted || signal?.aborted) {
         throw new Error("review timed out or was cancelled");
@@ -525,6 +544,7 @@ export function createGuardianReviewer(
 
   return {
     review,
+    prepareReview,
     collectEvidence,
     discardLineage: discardReviewerLineage,
     endSession() {

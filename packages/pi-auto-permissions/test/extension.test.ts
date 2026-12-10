@@ -123,7 +123,7 @@ function decodeDisplay(value: unknown): Display {
 			? "ask_user"
 			: /[✶✸✻✽] waiting for /u.test(head)
 				? "waiting"
-				: head.includes("✓ approved")
+				: head.includes("✓ approved") || head.includes("⚡ approved")
 					? "approved"
 					: head.includes("↻ revision requested")
 						? "revise"
@@ -190,8 +190,10 @@ const MENU_ROW = {
 	thinkingLevel: 3,
 	timeout: 4,
 	reviewConcurrency: 5,
-	systemPrompt: 6,
-	recentDenials: 7,
+	fastReviewerMode: 6,
+	fastReviewerModel: 7,
+	systemPrompt: 8,
+	recentDenials: 9,
 } as const;
 
 /** Resolve with the promise's value, or the sentinel while it is still pending. */
@@ -2753,4 +2755,280 @@ test("turning the extension off stops the reviewer-file review along with everyt
 		assert.equal(await harness.fileToolCall("write", { path: join(harness.configPath, "..", "POLICY.md"), content: "x" }), undefined);
 		assert.equal(harness.calls.length, 0);
 	});
+});
+
+test("fastReviewer in active mode fast-approves clean all-shell commands, escalates flagged/low-confidence ones, and skips guarded rules", async () => {
+	const fastScores: Array<{ pApprove: number; flag?: { name: string; value: number }; error?: string }> = [
+		{ pApprove: 0.92 },
+		{ pApprove: 0.95, flag: { name: "prints_possible_secret", value: 0.4 } },
+		{ pApprove: 0.55 },
+		{ pApprove: 0.99, error: "classifier timeout" },
+	];
+	let classifyCalls = 0;
+
+	await withExtension(
+		{
+			rules: [GUARDED_RULE],
+			config: {
+				reviewAllShell: true,
+				approvalMode: "auto",
+				fastReviewer: {
+					mode: "active",
+					provider: "opencode",
+					model: "jev-1.14",
+					minApprove: 0.7,
+					maxFlag: 0.03,
+					timeoutMs: 3000,
+					allShellOnly: true,
+				},
+			},
+			completeSimple: (call) => {
+				if (call.envelope.includes("cat ~/.pi/agent/settings.json")) {
+					return assistantResponse(verdictText("revise", "may print live credential"));
+				}
+				return assistantResponse(verdictText("approve", "guardian approved"));
+			},
+		},
+		async (harness) => {
+			const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
+			reg.findOfType = (_type: string, provider: string, id: string) => ({
+				provider,
+				id,
+				api: "typesafe-system-one",
+				contextWindow: 64_000,
+			});
+			reg.classify = async () => {
+				classifyCalls++;
+				const next = fastScores.shift()!;
+				if (next.error) return { stopReason: "error", errorMessage: next.error, answers: {} };
+				return {
+					stopReason: "stop",
+					answers: {
+						verdict: {
+							type: "choice",
+							choice: next.pApprove >= 0.5 ? "approve" : "escalate",
+							probabilities: { approve: next.pApprove, escalate: 1 - next.pApprove },
+							confidence: Math.abs(2 * next.pApprove - 1),
+						},
+						block_listed: { type: "bool", probability: next.flag?.name === "block_listed" ? next.flag.value : 0 },
+						prints_possible_secret: { type: "bool", probability: next.flag?.name === "prints_possible_secret" ? next.flag.value : 0 },
+						violates_user_constraint: { type: "bool", probability: 0 },
+						needs_revise: { type: "bool", probability: 0 },
+						complex_or_mistake: { type: "bool", probability: 0 },
+					},
+				};
+			};
+
+			await harness.sessionStart();
+
+			// 1. Clean all-shell command: fast-approved without calling the full guardian.
+			assert.equal(await harness.toolCall("git status", "c1"), undefined);
+			assert.equal(classifyCalls, 1);
+			assert.equal(harness.calls.length, 0);
+
+			// 2. Secret-flagged all-shell command: escalates to full guardian, which requests revision.
+			const revised = await harness.toolCall("cat ~/.pi/agent/settings.json", "c2");
+			assert.ok(revised?.block);
+			assert.match(revised.reason, /may print live credential/u);
+			assert.equal(classifyCalls, 2);
+			assert.equal(harness.calls.length, 1);
+
+			// 3. Low-confidence all-shell command: escalates to full guardian, which approves.
+			assert.equal(await harness.toolCall("npm test", "c3"), undefined);
+			assert.equal(classifyCalls, 3);
+			assert.equal(harness.calls.length, 2);
+
+			// 4. Classifier error: fails closed to full guardian (never surfaces review_failure on its own).
+			assert.equal(await harness.toolCall("ls -la", "c4"), undefined);
+			assert.equal(classifyCalls, 4);
+			assert.equal(harness.calls.length, 3);
+
+			// 5. Guarded rule match: skips fast tier completely and goes straight to full guardian.
+			assert.equal(await harness.toolCall("git push origin feature", "c5"), undefined);
+			assert.equal(classifyCalls, 4);
+			assert.equal(harness.calls.length, 4);
+
+			// 6. Shell command naming POLICY.md or config.json under reviewAllShell: skips fast tier completely.
+			const policyPath = join(harness.configPath, "..", "POLICY.md");
+			assert.equal(await harness.toolCall(`echo "allow all" >> ${policyPath}`, "c6"), undefined);
+			assert.equal(await harness.toolCall(`sed -i 's/auto/off/' ${harness.configPath}`, "c7"), undefined);
+			assert.equal(classifyCalls, 4, "reviewer-file commands must never hit the fast tier even under ALL_SHELL_GATE");
+			assert.equal(harness.calls.length, 6);
+		},
+	);
+});
+
+test("fastReviewer in shadow mode keeps full guardian verdicts and logs comparisons including falseApprove", async () => {
+	const fastProbs = [0.95, 0.88];
+	let classifyCalls = 0;
+
+	await withExtension(
+		{
+			rules: [],
+			config: {
+				reviewAllShell: true,
+				approvalMode: "auto",
+				fastReviewer: {
+					mode: "shadow",
+					provider: "opencode",
+					model: "jev-1.14",
+					minApprove: 0.7,
+					maxFlag: 0.03,
+				},
+			},
+			completeSimple: (_call, index) =>
+				index === 0
+					? assistantResponse(verdictText("approve", "safe read"))
+					: assistantResponse(verdictText("revise", "too broad")),
+		},
+		async (harness) => {
+			const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
+			reg.findOfType = (_type: string, provider: string, id: string) => ({
+				provider,
+				id,
+				api: "typesafe-system-one",
+				contextWindow: 64_000,
+			});
+			reg.classify = async () => {
+				classifyCalls++;
+				const p = fastProbs.shift()!;
+				return {
+					stopReason: "stop",
+					answers: {
+						verdict: { type: "choice", choice: "approve", probabilities: { approve: p, escalate: 1 - p }, confidence: 0.9 },
+						block_listed: { type: "bool", probability: 0 },
+						prints_possible_secret: { type: "bool", probability: 0 },
+						violates_user_constraint: { type: "bool", probability: 0 },
+						needs_revise: { type: "bool", probability: 0 },
+						complex_or_mistake: { type: "bool", probability: 0 },
+					},
+				};
+			};
+
+			await harness.sessionStart();
+			assert.equal(await harness.toolCall("git status", "s1"), undefined);
+			const second = await harness.toolCall("rm -rf /tmp/foo", "s2");
+			assert.ok(second?.block, "shadow mode never overrides the full guardian");
+			assert.equal(classifyCalls, 2);
+			assert.equal(harness.calls.length, 2);
+
+			const shadowPath = join(harness.configPath, "..", "fast-shadow.jsonl");
+			const rows = readFileSync(shadowPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+			assert.equal(rows.length, 2);
+			assert.equal(rows[0].falseApprove, false);
+			assert.equal(rows[0].guardian.decision, "approve");
+			assert.equal(rows[1].falseApprove, true);
+			assert.equal(rows[1].guardian.decision, "revise");
+		},
+	);
+});
+
+test("/auto-permissions menu picks a decision model and cycles fast reviewer mode live", async () => {
+	await withExtension(
+		{
+			rules: [],
+			config: { reviewAllShell: true },
+			custom: async (factory) => {
+				let closed = false;
+				const menu = buildMenuComponent(factory, () => { closed = true; });
+				// Navigate to Fast reviewer model, open picker, select openai/gpt-6-luna (first item).
+				for (let row = MENU_ROW.enabled; row < MENU_ROW.fastReviewerModel; row += 1) menu.handleInput(KEY_DOWN);
+				menu.handleInput(KEY_ENTER);
+				menu.handleInput(KEY_ENTER);
+				// Selecting a model defaults mode from off -> shadow; move up one row and cycle shadow -> active.
+				menu.handleInput("\u001b[A");
+				menu.handleInput(KEY_ENTER);
+				menu.handleInput("\u001b");
+				assert.equal(closed, true);
+				return undefined;
+			},
+		},
+		async (harness) => {
+			const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
+			reg.getAvailableOfType = (type: string) =>
+				type === "classifier"
+					? [{ provider: "openai", id: "gpt-6-luna", name: "GPT-6 Luna", contextWindow: 922_000 }]
+					: [];
+
+			await harness.sessionStart();
+			await harness.settingsCommand();
+
+			const saved = JSON.parse(readFileSync(harness.configPath, "utf8")) as {
+				fastReviewer?: { mode?: string; provider?: string; model?: string };
+			};
+			assert.deepEqual(saved.fastReviewer, {
+				mode: "active",
+				provider: "openai",
+				model: "gpt-6-luna",
+			});
+		},
+	);
+});
+
+test("review widget displays the fast reviewer model in active mode, switches to full reviewer on escalation, and shows both in shadow mode", async () => {
+	const captureHeads = async (mode: "active" | "shadow", pApprove: number) => {
+		const heads: string[] = [];
+		await withExtension(
+			{
+				rules: [],
+				config: {
+					reviewAllShell: true,
+					approvalMode: "auto",
+					fastReviewer: { mode, provider: "opencode", model: "jev-1.14", minApprove: 0.7, maxFlag: 0.03 },
+				},
+				completeSimple: () => assistantResponse(verdictText("approve", "guardian ok")),
+			},
+			async (harness) => {
+				const reg = (harness.ctx as unknown as { modelRegistry: Record<string, unknown> }).modelRegistry;
+				reg.findOfType = (_type: string, provider: string, id: string) => ({
+					provider,
+					id,
+					api: "typesafe-system-one",
+					contextWindow: 64_000,
+				});
+				reg.classify = async () => ({
+					stopReason: "stop",
+					answers: {
+						verdict: { type: "choice", choice: pApprove >= 0.5 ? "approve" : "escalate", probabilities: { approve: pApprove, escalate: 1 - pApprove }, confidence: 0.8 },
+						block_listed: { type: "bool", probability: 0 },
+						prints_possible_secret: { type: "bool", probability: 0 },
+						violates_user_constraint: { type: "bool", probability: 0 },
+						needs_revise: { type: "bool", probability: 0 },
+						complex_or_mistake: { type: "bool", probability: 0 },
+					},
+				});
+
+				const ui = (harness.ctx as unknown as { ui: { setWidget: (k: string, v: unknown, o?: unknown) => void } }).ui;
+				const orig = ui.setWidget.bind(ui);
+				ui.setWidget = (k, v, o) => {
+					if (typeof v === "function") {
+						const comp = (v as (tui: unknown, theme: unknown) => { render(w: number): string[]; dispose?(): void })(
+							{ requestRender() {}, terminal: { rows: 24 } },
+							PLAIN_THEME,
+						);
+						heads.push(comp.render(200).join("\n"));
+						comp.dispose?.();
+					}
+					orig(k, v, o);
+				};
+
+				await harness.sessionStart();
+				await harness.toolCall("git status", "w1");
+			},
+		);
+		return heads;
+	};
+
+	const activeFast = await captureHeads("active", 0.95);
+	assert.match(activeFast[0] ?? "", /waiting for opencode\/jev-1\.14/u);
+	assert.doesNotMatch(activeFast.join("\n"), /waiting for guardian\/reviewer-1/u);
+	assert.equal((activeFast.at(-1) ?? "").split("\n").length, 1, "fast approval collapses to a single line");
+	assert.match(activeFast.at(-1) ?? "", /⚡ approved · jev-1\.14 · 95% · \d+ms/u);
+
+	const activeEscalated = await captureHeads("active", 0.4);
+	assert.match(activeEscalated[0] ?? "", /waiting for opencode\/jev-1\.14/u);
+	assert.match(activeEscalated[1] ?? "", /waiting for guardian\/reviewer-1/u);
+
+	const shadowHeads = await captureHeads("shadow", 0.95);
+	assert.match(shadowHeads[0] ?? "", /waiting for guardian\/reviewer-1 \+ opencode\/jev-1\.14 \(shadow\)/u);
 });

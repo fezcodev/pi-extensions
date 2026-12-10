@@ -263,6 +263,34 @@ If you already used the login this package registered in earlier versions, nothi
 
 Other reviewer providers continue to work by setting their normal provider and model ids.
 
+### Fast decision-model tier (opt-in)
+
+When `reviewAllShell` is enabled, most shell commands are ordinary read-only or session-scoped actions that do not need a reasoning LLM call. You can opt into a fast decision-model front tier (such as OpenAI's `gpt-6-luna` on `/v1/decisions`) that evaluates the same `POLICY.md`, instruction files, and conversation evidence and either fast-approves or escalates to the full reviewer:
+
+```json
+{
+  "fastReviewer": {
+    "mode": "shadow",
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "minApprove": 0.70,
+    "maxFlag": 0.03,
+    "timeoutMs": 3000,
+    "allShellOnly": true,
+    "shadowLog": {
+      "enabled": true,
+      "path": "./fast-shadow.jsonl"
+    }
+  }
+}
+```
+
+- **Off by default:** omitting `fastReviewer` (or setting `"mode": "off"`) leaves the existing single-tier review path unchanged.
+- **`mode`:** `"shadow"` (default when `fastReviewer` is present) runs the decision model in parallel with the full reviewer, keeps the full reviewer's verdict, and logs comparisons to `fast-shadow.jsonl` (mode `0600`, rotates at 16 MB). `"active"` fast-approves when `verdict = "approve"` meets `minApprove` and every safety predicate (`block_listed`, `prints_possible_secret`, `violates_user_constraint`, `needs_revise`, `complex_or_mistake`) is at or below `maxFlag`; everything else escalates to the full reviewer.
+- **Fail-closed:** timeouts, refusals, provider errors, missing credentials, and reviewer-file edits always escalate to the full reviewer rather than blocking or waving commands through.
+- **`allShellOnly`:** default `true` — commands matching `$defaults` or custom `guarded` rules skip the fast tier and go straight to the full reviewer.
+- **Prompt caching:** for `openai-decisions` models (`openai/gpt-6-luna`), the extension sends the policy and append-only evidence batches with explicit 30-minute cache breakpoints (`prompt_cache_options.mode = "explicit"`) and leaves the single-use proposed command uncached at the end. Other classifier providers fall back to Pi's `modelRegistry.classify()`.
+
 ### `/auto-permissions`
 
 The reviewer settings that change most often are editable from a settings menu instead of the config file:
@@ -275,6 +303,8 @@ The reviewer settings that change most often are editable from a settings menu i
 | Thinking level | `reviewer.reasoningEffort` |
 | Review timeout | `reviewer.timeoutMs`, entered as `30s` or `45000ms` |
 | Parallel reviews | `reviewConcurrency`, cycling through 1, 2, 4, 8 and 16; a hand-written value in between stays in the cycle |
+| Fast reviewer | `fastReviewer.mode`, cycling through `off`, `shadow` and `active` |
+| Fast reviewer model | `fastReviewer.provider` / `fastReviewer.model`, picked from available decision (`classifier`) models |
 | System prompt | read-only: the resolved path of the active `systemPromptFile`, or whether the built-in or an inline prompt is in use |
 | Recent denials | read-only view of the denial log with **Allow on retry**; shown while `denialLog` is enabled (the default) |
 
@@ -438,7 +468,7 @@ The record carries identity, timing, and counters only. It never contains prompt
 
 The path defaults to `usage.jsonl` beside the Auto Permissions config and resolves relative to it. The file is created with mode `0600` and rotates to `usage.jsonl.1` once it passes 16 MB, keeping one previous generation. Writing is best effort: a failing sidecar never blocks or changes a permission decision.
 
-[`@hank-warren/pi-stats`](../pi-stats) reads `<agent dir>/<extension>/usage.jsonl` sidecars and shows this usage as its own `provider/model (guardian)` row. Set `"enabled": false` to stop recording.
+[`@hank-warren/pi-stats`](../pi-stats) reads `<agent dir>/<extension>/usage.jsonl` sidecars and shows this usage as its own `provider/model (guardian)` row (and `(fast-guardian)` when `fastReviewer` is enabled). Set `"enabled": false` to stop recording.
 
 ## Review display
 

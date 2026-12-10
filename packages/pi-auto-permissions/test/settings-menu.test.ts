@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+	applyFastModelSelection,
 	applyModelSelection,
 	applySettingChange,
 	applyTimeoutInput,
+	buildFastModelItems,
 	buildModelItems,
 	buildSettingItems,
 	concurrencyValues,
 	denialItem,
+	FAST_REVIEWER_MODE_ID,
 	RECENT_DENIALS_ID,
 	filterModelItems,
 	formatTimeout,
@@ -44,6 +47,8 @@ describe("settings rows", () => {
 			"reasoningEffort",
 			"timeoutMs",
 			"reviewConcurrency",
+			"fastReviewerMode",
+			"fastReviewerModel",
 			"systemPrompt",
 		]);
 		assert.deepEqual(values(items), {
@@ -53,6 +58,8 @@ describe("settings rows", () => {
 			reasoningEffort: "medium",
 			timeoutMs: "30s",
 			reviewConcurrency: "4",
+			fastReviewerMode: "off",
+			fastReviewerModel: "(unset)",
 			systemPrompt: "~/.pi/agent/pi-auto-permissions/system-prompt.md",
 		});
 	});
@@ -70,8 +77,44 @@ describe("settings rows", () => {
 			reasoningEffort: "low",
 			timeoutMs: "30s",
 			reviewConcurrency: "4",
+			fastReviewerMode: "off",
+			fastReviewerModel: "(unset)",
 			systemPrompt: "(built-in default)",
 		});
+	});
+
+	test("fast reviewer mode and decision model selection update settings cleanly", () => {
+		// Enabling mode before picking a model fails with a clear message.
+		const noModel = applySettingChange(settings(), FAST_REVIEWER_MODE_ID, "shadow");
+		assert.equal(noModel.kind, "error");
+
+		// Picking a decision model for the first time defaults mode to shadow.
+		const picked = applyFastModelSelection(settings(), "openai/gpt-6-luna");
+		assert.equal(picked.kind, "settings");
+		assert.deepEqual(picked.kind === "settings" && picked.settings.fastReviewer, {
+			mode: "shadow",
+			provider: "openai",
+			model: "gpt-6-luna",
+		});
+
+		// Cycling mode updates mode while preserving provider/model.
+		const active = applySettingChange(
+			picked.kind === "settings" ? picked.settings : settings(),
+			FAST_REVIEWER_MODE_ID,
+			"active",
+		);
+		assert.equal(active.kind, "settings");
+		assert.equal(active.kind === "settings" && active.settings.fastReviewer?.mode, "active");
+		assert.equal(active.kind === "settings" && active.settings.fastReviewer?.model, "gpt-6-luna");
+
+		// Unavailable configured decision model is pinned first.
+		const items = buildFastModelItems(
+			[{ provider: "opencode", id: "jev-1.14", name: "Jev 1.14", contextWindow: 64_000 }],
+			settings({ fastReviewer: { mode: "shadow", provider: "openai", model: "gpt-6-luna" } }),
+		);
+		assert.equal(items[0]?.value, "openai/gpt-6-luna");
+		assert.match(items[0]?.label ?? "", /unavailable/u);
+		assert.equal(items[1]?.value, "opencode/jev-1.14");
 	});
 
 	test("the system prompt row is read-only", () => {

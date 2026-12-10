@@ -138,6 +138,24 @@ describe("reviewStatusLines", () => {
       "[w]▌[/w] [m]checking[/m]",
     ]);
   });
+
+  it("renders optional glyph override and muted inline metadata on a single line", () => {
+    const palette = {
+      header: (text: string) => `[h]${text}[/h]`,
+      muted: (text: string) => `[m]${text}[/m]`,
+      warning: (text: string) => `[w]${text}[/w]`,
+      success: (text: string) => `[s]${text}[/s]`,
+      accent: (text: string) => `[a]${text}[/a]`,
+      error: (text: string) => `[e]${text}[/e]`,
+    };
+    const lines = reviewStatusLines("approved", "shell command", REVIEWER, 0, undefined, palette, {
+      glyph: "⚡",
+      meta: "gpt-6-luna · 99% · 214ms",
+    });
+    assert.deepEqual(lines, [
+      "[h]auto permissions[/h] [m]· shell command ·[/m] [s]⚡ approved[/s] [m]· gpt-6-luna · 99% · 214ms[/m]",
+    ]);
+  });
 });
 
 describe("reviewSummaryLines", () => {

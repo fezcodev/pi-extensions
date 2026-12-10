@@ -83,6 +83,13 @@ export interface ReviewLinePalette {
   error: (text: string) => string;
 }
 
+export interface ReviewStatusOptions {
+  /** Override the default state glyph (e.g. `⚡` for fast decision-model approvals). */
+  glyph?: string;
+  /** Muted metadata appended on the status line (e.g. `gpt-6-luna · 99% · 214ms`). */
+  meta?: string;
+}
+
 /**
  * Render the widget content: one status line, plus a detail line behind a
  * `▌` bar in the outcome's tone (the approval dialog's note style) only when
@@ -96,11 +103,14 @@ export function reviewStatusLines(
   frameIndex: number,
   detail: string | undefined,
   palette: ReviewLinePalette,
+  options?: ReviewStatusOptions,
 ): string[] {
   const frame = reviewStatusFrame(state, reviewer, frameIndex);
-  const status = palette[frame.tone](`${frame.glyph} ${frame.label}`);
+  const glyph = options?.glyph ?? frame.glyph;
+  const status = palette[frame.tone](`${glyph} ${frame.label}`);
+  const suffix = options?.meta ? ` ${palette.muted(`· ${options.meta}`)}` : "";
   const lines = [
-    `${palette.header("auto permissions")} ${palette.muted(`· ${gateLabel} ·`)} ${status}`,
+    `${palette.header("auto permissions")} ${palette.muted(`· ${gateLabel} ·`)} ${status}${suffix}`,
   ];
   if (detail) lines.push(`${palette[frame.tone]("▌")} ${palette.muted(detail)}`);
   return lines;

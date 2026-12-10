@@ -14,8 +14,14 @@ import {
 
 const WIDGET_KEY = "auto-permissions";
 
+export interface ReviewDisplayOptions {
+  reviewer?: string;
+  glyph?: string;
+  meta?: string;
+}
+
 export interface ReviewDisplay {
-  show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear?: boolean): void;
+  show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear?: boolean, options?: ReviewDisplayOptions): void;
   clear(scope: ReviewScope): void;
   shutdown(ctx: ExtensionContext): void;
 }
@@ -24,13 +30,16 @@ interface Row {
   scope: ReviewScope;
   state: ReviewDisplayState;
   detail?: string;
+  reviewer?: string;
+  glyph?: string;
+  meta?: string;
 }
 
 function rowKey(scope: ReviewScope): string {
   return scope.target.toolCallId ?? `command:${scope.command}`;
 }
 
-function reviewerLabel(scope: ReviewScope): string {
+export function defaultReviewerLabel(scope: ReviewScope): string {
   const { ctx, config } = scope;
   return config.reviewer
     ? `${config.reviewer.provider}/${config.reviewer.model}`
@@ -82,7 +91,7 @@ export function createReviewDisplay(deps: { isSessionActive: () => boolean }): R
       return;
     }
     const latest = rows.at(-1) ?? settled!;
-    const reviewer = reviewerLabel(latest.scope);
+    const reviewer = latest.reviewer ?? defaultReviewerLabel(latest.scope);
     const counts: ReviewSummaryCounts = { waiting: 0, queued: 0, askUser: 0 };
     for (const row of rows) {
       if (row.state === "waiting") counts.waiting += 1;
@@ -120,7 +129,10 @@ export function createReviewDisplay(deps: { isSessionActive: () => boolean }): R
       return {
         render(width: number): string[] {
           const lines = shown
-            ? reviewStatusLines(shown.state, shown.scope.gate.label, reviewer, frameIndex, shown.detail, palette)
+            ? reviewStatusLines(shown.state, shown.scope.gate.label, reviewer, frameIndex, shown.detail, palette, {
+              ...(shown.glyph ? { glyph: shown.glyph } : {}),
+              ...(shown.meta ? { meta: shown.meta } : {}),
+            })
             : reviewSummaryLines(counts, reviewer, frameIndex, palette);
           return lines.map((line) => truncateToWidth(line, Math.max(1, width)));
         },
@@ -141,21 +153,28 @@ export function createReviewDisplay(deps: { isSessionActive: () => boolean }): R
   }
 
   return {
-    show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear = false): void {
+    show(scope: ReviewScope, state: ReviewDisplayState, detail?: string, autoClear = false, options?: ReviewDisplayOptions): void {
       if (!visible(scope)) return;
       const key = rowKey(scope);
       stopClearTimer();
+      const rowData: Row = {
+        scope,
+        state,
+        detail,
+        reviewer: options?.reviewer,
+        glyph: options?.glyph,
+        meta: options?.meta,
+      };
       if (isActiveReviewState(state)) {
-        active.set(key, { scope, state, detail });
+        active.set(key, rowData);
         settled = undefined;
       } else {
         active.delete(key);
-        const row: Row = { scope, state, detail };
-        settled = row;
+        settled = rowData;
         if (autoClear) {
           clearWidgetTimer = setTimeout(() => {
             clearWidgetTimer = undefined;
-            if (!deps.isSessionActive() || settled !== row) return;
+            if (!deps.isSessionActive() || settled !== rowData) return;
             settled = undefined;
             render(scope.ctx);
           }, scope.config.ui.resultDisplayMs);

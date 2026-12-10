@@ -166,6 +166,34 @@ describe("config writer", () => {
 		assert.doesNotThrow(() => loadAutoPermissionsConfig(path));
 	});
 
+	test("a fastReviewer patch preserves hand-written fastReviewer keys", () => {
+		const path = fixtureFile({
+			...FIXTURE,
+			fastReviewer: {
+				mode: "shadow",
+				provider: "openai",
+				model: "gpt-6-luna",
+				minApprove: 0.8,
+				maxFlag: 0.02,
+				allShellOnly: false,
+			},
+		});
+		patchAutoPermissionsConfig(path, {
+			fastReviewer: { mode: "active", provider: "opencode", model: "jev-1.14" },
+		});
+
+		const written = read(path);
+		assert.deepEqual(written.fastReviewer, {
+			mode: "active",
+			provider: "opencode",
+			model: "jev-1.14",
+			minApprove: 0.8,
+			maxFlag: 0.02,
+			allShellOnly: false,
+		});
+		assert.doesNotThrow(() => loadAutoPermissionsConfig(path));
+	});
+
 	test("round-trips through the loader", () => {
 		const path = fixtureFile();
 		patchAutoPermissionsConfig(path, {

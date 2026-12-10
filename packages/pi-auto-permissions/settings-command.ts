@@ -20,8 +20,11 @@ import {
   applySettingChange,
   buildSettingItems,
   createDenialsSubmenu,
+  createFastModelSubmenu,
   createModelSubmenu,
   createTimeoutSubmenu,
+  FAST_REVIEWER_MODE_ID,
+  fastReviewerModeValue,
   type DenialsSubmenuHost,
   type DenialSummary,
   type MenuModel,
@@ -109,6 +112,9 @@ export function registerSettingsCommand(
           enabled: config.enabled,
           approvalMode: config.approvalMode,
           reviewer: config.reviewer,
+          fastReviewer: config.fastReviewer
+            ? { mode: config.fastReviewer.mode, provider: config.fastReviewer.provider, model: config.fastReviewer.model }
+            : undefined,
           reviewConcurrency: config.reviewConcurrency,
           systemPromptSource: config.systemPromptSource,
         };
@@ -121,11 +127,15 @@ export function registerSettingsCommand(
         return;
       }
 
+      let settingsList: SettingsList | undefined;
+
       /** Persist one accepted edit, then report anything the save surfaced. */
       const commit = (change: SettingChange): void => {
         if (change.kind === "ignored") return;
         if (change.kind === "error") {
           ctx.ui.notify(change.message, "warning");
+          // Keep displayed values in sync when a cycle row rejects an edit (e.g. mode before model).
+          settingsList?.updateValue(FAST_REVIEWER_MODE_ID, fastReviewerModeValue(settings));
           return;
         }
         const previous = settings;
@@ -134,6 +144,7 @@ export function registerSettingsCommand(
           patchAutoPermissionsConfig(path, {
             enabled: settings.enabled,
             reviewer: settings.reviewer,
+            ...(settings.fastReviewer !== previous.fastReviewer ? { fastReviewer: settings.fastReviewer } : {}),
             // Only when this edit changed them, so a hand-written value is never rewritten by an unrelated save.
             ...(settings.approvalMode !== previous.approvalMode ? { approvalMode: settings.approvalMode } : {}),
             ...(settings.reviewConcurrency !== previous.reviewConcurrency
@@ -142,12 +153,17 @@ export function registerSettingsCommand(
           });
         } catch (error) {
           settings = previous;
+          settingsList?.updateValue(FAST_REVIEWER_MODE_ID, fastReviewerModeValue(settings));
           const message = error instanceof Error ? error.message : String(error);
           ctx.ui.notify(`Could not save Auto Permissions settings: ${message}`, "warning");
           return;
         }
         if (change.kind === "warn") ctx.ui.notify(change.message, "warning");
         if (settings.approvalMode !== previous.approvalMode) approvalMode.followConfig(settings.approvalMode, ctx);
+        // Selecting a fast model for the first time defaults mode to shadow; reflect it live in the row above.
+        if (fastReviewerModeValue(settings) !== fastReviewerModeValue(previous)) {
+          settingsList?.updateValue(FAST_REVIEWER_MODE_ID, fastReviewerModeValue(settings));
+        }
         // A breakage elsewhere in the file would otherwise surface at the next
         // bash call, looking like this edit caused it.
         try {
@@ -207,10 +223,14 @@ export function registerSettingsCommand(
 
       await ctx.ui.custom<void>((tui, _theme, _keybindings, done) => {
         closeSettings = () => done(undefined);
+        const classifierRegistry = ctx.modelRegistry as unknown as {
+          getAvailableOfType?: (type: "classifier") => MenuModel[];
+        };
         const host: SubmenuHost = {
           getSettings: () => settings,
           commit,
           availableModels: () => ctx.modelRegistry.getAvailable() as MenuModel[],
+          availableClassifierModels: () => classifierRegistry.getAvailableOfType?.("classifier") ?? [],
           requestRender: () => tui.requestRender(),
           settingsTheme: getSettingsListTheme(),
           selectTheme: getSelectListTheme(),
@@ -227,6 +247,7 @@ export function registerSettingsCommand(
             settings,
             {
               reviewerModel: createModelSubmenu(host),
+              fastReviewerModel: createFastModelSubmenu(host),
               timeout: createTimeoutSubmenu(host),
               ...(denialLog.enabled ? { recentDenials: createDenialsSubmenu(denialsHost) } : {}),
             },
@@ -242,6 +263,7 @@ export function registerSettingsCommand(
           () => done(undefined),
           { enableSearch: true },
         );
+        settingsList = list;
         return {
           invalidate(): void {
             list.invalidate();
