@@ -44,6 +44,11 @@ export function normalizeProviderModels(
     compat: {
       ...model.compat,
       supportsStrictMode: false,
+      // Send session affinity headers (x-session-affinity on Anthropic Messages,
+      // session_id/x-client-request-id/x-session-affinity on OpenAI Completions)
+      // so CLIProxyAPI pins credential affinity, continuity and date reminders
+      // per pi session rather than hashing message contents or thread deltas.
+      sendSessionAffinityHeaders: true,
       // Claude models run on the Anthropic Messages API (see model-api.ts) and
       // use the same adaptive thinking path pi uses for anthropic/* models.
       // Per-turn effort, mid-conversation updates and message threads arrive in model.compat only
