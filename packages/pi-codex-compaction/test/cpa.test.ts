@@ -115,7 +115,9 @@ describe("CPA lifecycle", () => {
 		const prompt = { role: "developer", content: "Finalized system prompt from an earlier payload hook." };
 		const replay = await resumed.handlers.get("before_provider_request")!({ payload: {
 			input: [prompt, { role: "user", content: "local marker" }], messages: ["stale"], previous_response_id: "stale",
+			max_output_tokens: 16_384,
 		} }, resumed.context);
+		assert.equal(replay.max_output_tokens, 16_384);
 		assert.deepEqual(replay.input[0], prompt);
 		assert.equal(replay.input.filter((item: any) => item.type === "compaction").length, 1);
 		assert.equal(replay.input.at(-1).content[0].text, "Recall the fact.");
@@ -127,6 +129,7 @@ describe("CPA lifecycle", () => {
 		assert.equal(headers["X-Codex-Beta-Features"], "existing,remote_compaction_v2");
 
 		const repeated = await resumed.handlers.get("session_before_compact")!(compactEvent(branch, "threshold"), resumed.context);
+		assert.equal(calls[1].body.max_output_tokens, undefined);
 		assert.equal(calls[1].body.input.filter((item: any) => item.type === "compaction").length, 1);
 		assert.equal(repeated.compaction.details.replacementHistory.filter((item: any) => item.type === "compaction").length, 1);
 	});

@@ -510,6 +510,8 @@ export function buildCompactionRequestBody(params: {
 	else delete body.tools;
 	delete body.messages;
 	delete body.previous_response_id;
+	// Pi can clamp a turn's output limit below the 20,000 minimum for compaction_trigger.
+	delete body.max_output_tokens;
 	return body;
 }
 
