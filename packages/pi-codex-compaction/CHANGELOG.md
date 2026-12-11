@@ -1,5 +1,11 @@
 # @hank-warren/pi-codex-compaction
 
+## 0.1.3
+
+### Patch Changes
+
+- Fix repeated HTTP 400 errors during auto-compaction when Pi reduces a reply’s output limit below 20,000 tokens. Native compaction requests now omit `max_output_tokens` without changing the limit on normal replies.
+
 ## 0.1.2
 
 ### Patch Changes
