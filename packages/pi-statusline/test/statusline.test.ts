@@ -556,6 +556,51 @@ test("the default theme is byte-identical to the pre-theme palette", () => {
 	assert.ok(line.includes("\x1b[38;2;0;175;80m40k\x1b[0m"));
 });
 
+test("a crowded row groups mixed PRs and branches by repo, then expands at the exact full width", () => {
+	const settings = { ...defaultSettings("/home/test"), repoAliases: { infrastructure: "infra" } };
+	const base = GATED_DATA.worktrees[0];
+	const data: StatuslineData = {
+		...GATED_DATA,
+		worktrees: [
+			{ ...base, branch: "feature/deploy-images-digests", pr: 719, prChecks: "success", dirty: true, ahead: 2 },
+			{ ...base, repo: "mre", branch: "fix/rehearsal", pr: 33699, prChecks: "failure" },
+			{ ...base, branch: "feature/ansibleforms-ara", pr: undefined, dirty: true, ahead: 1, behind: 13 },
+			{ ...base, repo: "mre", branch: "users/界", pr: undefined },
+			{ ...base, branch: "chore/cleanup", pr: 720, prChecks: "pending" },
+		],
+	};
+	const row = (width: number) => stripAnsi(renderStatusline(data, width, settings)[1]);
+	const full = row(500);
+	const compact = "⑂ infra: #719*⇡2✓ ansibleforms-ara*⇡1⇣13 #720● | mre: #33699✗ users/界";
+	assert.match(full, /infra:feature\/deploy-images-digests\* ⇡2 #719 ✓/);
+	assert.equal(row(visibleWidth(full) - 1), compact);
+	assert.equal(row(visibleWidth(compact)), compact);
+	assert.equal(row(visibleWidth(full)), full);
+	assert.equal(row(visibleWidth(compact) - 1), "⑂ infra: #719*⇡2✓ ansibleforms-ara*⇡1⇣13 #720● | mre: #33699✗ +1 more");
+});
+
+test("compact overflow counts whole worktrees and never clips a clickable PR", () => {
+	const url = "https://github.com/example/r/pull/719";
+	const data: StatuslineData = {
+		...GATED_DATA,
+		hyperlinks: true,
+		worktrees: Array.from({ length: 13 }, (_, i) => ({
+			...GATED_DATA.worktrees[0], repo: "r", pr: 719 + i, prUrl: url.replace("719", String(719 + i)),
+		})),
+	};
+	const row = (width: number) => renderStatusline(data, width)[1];
+	const linked = row(visibleWidth("⑂ r: #719 +12 more"));
+	assert.ok(linked.includes("\x1b]8;;" + url + "\x1b\\"));
+	assert.ok(linked.includes("#719\x1b[0m\x1b]8;;\x1b\\"));
+	assert.ok(stripAnsi(linked).endsWith(" +12 more"));
+	assert.equal(stripAnsi(row(17)), "⑂ +13 more");
+	for (let width = 0; width <= 100; width++) {
+		const line = row(width);
+		assert.ok(visibleWidth(line) <= width);
+		assert.equal(line.split("\x1b]8;;").length - 1, (line.match(/#\d{3}/g) ?? []).length * 2);
+	}
+});
+
 test("worktree repo names honour configured aliases", () => {
 	const settings = defaultSettings("/home/hank");
 	assert.equal(

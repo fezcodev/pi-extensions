@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createMockContext, createMockPi } from "../../../test/support/mock-pi.ts";
+import statuslineExtension from "../index.ts";
 import {
 	extractWorktreePaths,
 	extractWorktreePathsFromEntries,
@@ -242,6 +244,72 @@ test("entry reconstruction counts targeted tool calls but ignores prose, heredoc
 	];
 
 	assert.deepEqual(extractWorktreePathsFromEntries(entries, WORKTREE_ROOT, HOME), [path]);
+});
+
+test("/statusline clear forgets the current branch's worktrees until targeted again", async (t) => {
+	const root = process.env.PI_EXT_HERMETIC_ROOT;
+	assert.ok(root);
+	const old = await fixtureWorktree("old", "fix/old", root);
+	const fresh = await fixtureWorktree("fresh", "fix/fresh", root);
+	const mock = createMockPi();
+	let cwdProbes = 0;
+	Object.assign(mock.rawPi, {
+		async exec(command: string, args: string[]) {
+			const result = { stdout: "", stderr: "", code: 0, killed: false, truncated: false };
+			if (command !== "git") return { ...result, code: 1 };
+			if (args.includes("rev-parse")) {
+				cwdProbes++;
+				return { ...result, stdout: old.path + "\n" + old.gitDir };
+			}
+			return { ...result, stdout: gitStatusOutput(args.includes(fresh.path) ? "fix/fresh" : "fix/old") };
+		},
+	});
+	const touch = (path: string) => ({
+		type: "message",
+		message: { role: "assistant", content: [{ type: "toolCall", name: "read", arguments: { path } }] },
+	});
+	const branch: unknown[] = [touch(old.path)];
+	const ui = createMockContext({
+		mode: "tui", cwd: old.path,
+		sessionManager: { getBranch: () => branch, getSessionId: () => "session" },
+	});
+	statuslineExtension(mock.pi);
+	const emit = (name: string, event = {}) => mock.events.get(name)![0](event, ui.ctx);
+	t.after(() => { emit("session_shutdown"); });
+	emit("session_start");
+	const factory = ui.footer;
+	assert.ok(typeof factory === "function");
+	const footer = factory({ requestRender() {} }, {}, { onBranchChange() {}, getExtensionStatuses: () => new Map() });
+	const row = () => (footer.render(160) as string[]).find((line) => line.includes("⑂")) ?? "";
+	await eventually(() => row().includes("fix/old"));
+	const command = mock.commands.get("statusline")!;
+	assert.ok(command.getArgumentCompletions?.("cl"));
+	assert.equal(command.getArgumentCompletions?.("clear"), null, "Enter submits the completed command");
+	const clear = async () => {
+		await command.handler("clear", ui.ctx);
+		assert.equal(row(), "");
+	};
+	// The mock records appends separately; expose them in the active branch like Pi does.
+	mock.rawPi.appendEntry = (customType, data) => {
+		branch.push({ type: "custom", customType, data });
+	};
+	await clear();
+	emit("tool_call", { toolName: "read", input: { path: fresh.path } });
+	await eventually(() => row().includes("fix/fresh"));
+	assert.ok(!row().includes("fix/old"));
+	branch.push(touch(fresh.path));
+	emit("session_tree");
+	await eventually(() => row().includes("fix/fresh"));
+	assert.ok(!row().includes("fix/old"));
+	assert.equal(cwdProbes, 1);
+	await clear();
+	branch.push(touch(old.path));
+	emit("session_tree");
+	await eventually(() => row().includes("fix/old"));
+	assert.ok(!row().includes("fix/fresh"));
+	branch.splice(1);
+	emit("session_tree");
+	assert.equal(cwdProbes, 2, "navigating before clear restores implicit cwd tracking");
 });
 
 test("parseGitStatus derives branch, dirty state, ahead/behind, head, and upstream", () => {

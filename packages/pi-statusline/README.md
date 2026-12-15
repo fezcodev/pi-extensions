@@ -11,12 +11,22 @@ gpt-5.6-sol | pi-extensions:main* ⇡2⇣1 | 40k/1.0m |  97·54  80
 ## What it shows
 
 - **Line 1** — active model ID, optionally its thinking level and provider, current directory basename and Git branch, current context usage/window, subscription usage headroom (see below), and any [custom items](#custom-items) you configure. A yellow `*` marks a dirty checkout, and `⇡N`/`⇣N` show how many commits it is ahead of and behind its locally known upstream ref — both read from the same `git status` call, with no fetch. A worktree created from `origin/main` tracks `origin/main` until its first `git push -u`, so until then `⇡N` counts commits not yet on main. Unknown context usage is rendered as `?/<window>` until Pi can provide an estimate. Exceptional prompt-cache hits trigger the celebration described below.
-- **Worktree lines** — when the session works in or sends tool calls into linked worktrees, one line shows the same branch/dirty/ahead/behind state for each worktree plus its associated PR number, underlined and clickable when the terminal supports hyperlinks, and the PR's CI state: `✓` passed, `✗` failed, `●` running. A PR without checks shows no mark.
+- **Worktree line** — when the session works in or sends tool calls into linked worktrees, one line shows the same branch/dirty/ahead/behind state for each worktree plus its associated PR number, underlined and clickable when the terminal supports hyperlinks, and the PR's CI state: `✓` passed, `✗` failed, `●` running. A PR without checks shows no mark.
 - **Final line** — the full Pi session ID.
 
 Colors come from a selectable [theme](#themes), with context warning thresholds. Every element can be turned off from [`/statusline`](#statusline).
 
+When the full worktree line won't fit, it groups entries by repository. Each worktree shows its clickable PR number or, if there's no PR, its branch without common prefixes such as `feature/` and `fix/`. Dirty, sync and CI markers stay with their entry:
+
+```text
+⑂ infra: #719✓ ansibleforms-ara* | mre: #33699✗ | rel: ctl-defaults⇡2⇣13 #892●
+```
+
+If that's still too wide, `+N more` counts omitted worktrees. The full layout returns automatically when it fits.
+
 ## `/statusline`
+
+`/statusline clear` clears the worktree and PR line on the current session branch, including the automatically detected worktree. It survives reload and resume. Targeting a worktree again in a tool call brings it back. This doesn't change Git, GitHub, the current directory on line 1, settings, or other sessions.
 
 `/statusline` opens a `/settings`-style menu (TUI mode only) for configuring the footer. Changes apply live and persist immediately:
 

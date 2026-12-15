@@ -6,7 +6,7 @@ import {
 	getSelectListTheme,
 	getSettingsListTheme,
 } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, hyperlink, SettingsList, truncateToWidth } from "@earendil-works/pi-tui";
+import { getCapabilities, hyperlink, SettingsList, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
 	CacheCelebrationController,
 	type CacheCelebrationSnapshot,
@@ -50,6 +50,7 @@ import {
 
 export type ServiceTierIndicator = "fast" | "ultrafast";
 
+const WORKTREES_CLEARED = "pi-statusline:worktrees-cleared";
 const SERVICE_TIER_STATUS_KEY = "cpa-service-tier";
 const ANSI_SGR_RE = /\x1b\[[0-9;]*m/g;
 
@@ -150,21 +151,19 @@ export function formatTokenCount(tokens: number): string {
 	return `${safeTokens}`;
 }
 
-function renderRepository(
-	name: string,
-	status: GitRepositoryStatus,
-	palette: StatuslinePalette,
-	nameColor = palette.path,
-): string {
-	let part = styled(nameColor, name);
-	part += styled(palette.dim, ":");
-	part += styled(palette.branch, status.branch);
-	if (status.dirty) part += styled(palette.warn, "*");
-	let sync = "";
-	if (status.ahead > 0) sync += styled(palette.ok, `⇡${status.ahead}`);
-	if (status.behind > 0) sync += styled(palette.caution, `⇣${status.behind}`);
-	if (sync) part += ` ${sync}`;
-	return part;
+function renderGitMarkers(status: GitRepositoryStatus, palette: StatuslinePalette, compact: boolean): string {
+	let markers = status.dirty ? styled(palette.warn, "*") : "";
+	if (!compact && (status.ahead > 0 || status.behind > 0)) markers += " ";
+	if (status.ahead > 0) markers += styled(palette.ok, `⇡${status.ahead}`);
+	if (status.behind > 0) markers += styled(palette.caution, `⇣${status.behind}`);
+	return markers;
+}
+
+function renderRepository(name: string, status: GitRepositoryStatus, palette: StatuslinePalette): string {
+	return (
+		styled(palette.path, name) + styled(palette.dim, ":") + styled(palette.branch, status.branch) +
+		renderGitMarkers(status, palette, false)
+	);
 }
 
 function renderCacheCelebrationLine(
@@ -177,43 +176,85 @@ function renderCacheCelebrationLine(
 	return `${summary}${styled(palette.dim, " | ")}${badge}`;
 }
 
+function renderPullRequest(worktree: SessionWorktree, palette: StatuslinePalette, hyperlinks: boolean) {
+	if (worktree.pr === undefined) return undefined;
+	const state = worktree.prState?.toUpperCase();
+	const color =
+		state === "OPEN"
+			? palette.ok
+			: state === "MERGED"
+				? palette.accent
+				: state === "CLOSED"
+					? palette.danger
+					: palette.dim;
+	const label = `#${worktree.pr}`;
+	const number = hyperlinks && worktree.prUrl
+		? hyperlink(styled(`${color}${UNDERLINE}`, label), worktree.prUrl)
+		: styled(color, label);
+	let check = "";
+	if (state === "OPEN" && worktree.prChecks) {
+		const [mark, markColor] = {
+			success: ["✓", palette.ok],
+			failure: ["✗", palette.danger],
+			pending: ["●", palette.caution],
+		}[worktree.prChecks];
+		check = styled(markColor, mark);
+	}
+	return { number, check };
+}
+
+const BRANCH_PREFIX = /^(?:feature|feat|fix|bugfix|hotfix|chore|refactor|docs|test)\//;
+
 function renderWorktreeLine(
 	worktrees: SessionWorktree[],
 	settings: StatuslineSettings,
 	palette: StatuslinePalette,
 	hyperlinks: boolean,
+	width: number,
 ): string {
+	const prefix = styled(palette.dim, "⑂") + " ";
 	const separator = styled(palette.dim, " | ");
-	const parts = worktrees.map((worktree) => {
-		let part = renderRepository(repoAlias(worktree.repo, settings.repoAliases), worktree, palette);
-		if (worktree.pr !== undefined) {
-			const state = worktree.prState?.toUpperCase();
-			const color =
-				state === "OPEN"
-					? palette.ok
-					: state === "MERGED"
-						? palette.accent
-						: state === "CLOSED"
-							? palette.danger
-							: palette.dim;
-			const label = `#${worktree.pr}`;
-			part += " ";
-			part +=
-				hyperlinks && worktree.prUrl
-					? hyperlink(styled(`${color}${UNDERLINE}`, label), worktree.prUrl)
-					: styled(color, label);
-			if (state === "OPEN" && worktree.prChecks) {
-				const [mark, markColor] = {
-					success: ["✓", palette.ok],
-					failure: ["✗", palette.danger],
-					pending: ["●", palette.caution],
-				}[worktree.prChecks];
-				part += ` ${styled(markColor, mark)}`;
-			}
-		}
+	const items = worktrees.map((worktree) => ({
+		worktree,
+		alias: repoAlias(worktree.repo, settings.repoAliases),
+		pr: renderPullRequest(worktree, palette, hyperlinks),
+	}));
+	const full = prefix + items.map(({ worktree, alias, pr }) => {
+		let part = renderRepository(alias, worktree, palette);
+		if (pr) part += " " + pr.number + (pr.check ? " " + pr.check : "");
 		return part;
-	});
-	return `${styled(palette.dim, "⑂")} ${parts.join(separator)}`;
+	}).join(separator);
+	if (visibleWidth(full) <= width) return full;
+
+	// Group by repository, not display alias, in first-seen order.
+	const groups = new Map<string, typeof items>();
+	for (const item of items) {
+		const group = groups.get(item.worktree.repo);
+		if (group) group.push(item);
+		else groups.set(item.worktree.repo, [item]);
+	}
+
+	const parts: string[] = [];
+	for (const group of groups.values()) {
+		let lead = (parts.length ? separator : "") + styled(palette.path, group[0].alias) + styled(palette.dim, ": ");
+		for (const { worktree, pr } of group) {
+			const id = pr?.number ?? styled(palette.branch, worktree.branch.replace(BRANCH_PREFIX, ""));
+			parts.push(lead + id + renderGitMarkers(worktree, palette, true) + (pr?.check ?? ""));
+			lead = " ";
+		}
+	}
+
+	// Drop whole items, never part of an OSC 8 link or its status markers.
+	const widths = parts.map((part) => visibleWidth(part));
+	let used = widths.reduce((sum, size) => sum + size, visibleWidth(prefix));
+	if (used <= width) return prefix + parts.join("");
+	if (parts.length === 1 && !items[0].pr) return truncateToWidth(prefix + parts[0], width, "…");
+	for (let keep = parts.length - 1; keep >= 0; keep--) {
+		used -= widths[keep];
+		const suffix = (keep ? " " : "") + styled(palette.dim, `+${parts.length - keep} more`);
+		if (used + visibleWidth(suffix) <= width) return prefix + parts.slice(0, keep).join("") + suffix;
+	}
+	return truncateToWidth(styled(palette.dim, "+" + parts.length), width, "…");
 }
 
 /** Home-independent defaults; only `worktreeRoot` varies by host and rendering never reads it. */
@@ -288,8 +329,7 @@ export function renderStatusline(
 		);
 	}
 	if (showWorktreeLine) {
-		const worktreeLine = renderWorktreeLine(data.worktrees, settings, palette, data.hyperlinks ?? false);
-		lines.push(truncateToWidth(worktreeLine, width, "…"));
+		lines.push(renderWorktreeLine(data.worktrees, settings, palette, data.hyperlinks ?? false, width));
 	}
 	if (settings.showSessionId) lines.push(truncateToWidth(styled(palette.dim, data.sessionId), width));
 	return lines;
@@ -434,8 +474,7 @@ export default function statuslineExtension(pi: ExtensionAPI): void {
 	};
 
 	const resetTracker = (ctx: ExtensionContext): void => {
-		tracker?.dispose();
-		tracker = undefined;
+		resetWorktrees(ctx);
 		cwdStatusAbort?.abort();
 		cwdGit = null;
 		cwdStatusAbort = new AbortController();
@@ -448,6 +487,11 @@ export default function statuslineExtension(pi: ExtensionAPI): void {
 		customItems.setContext({ cwd: ctx.cwd });
 		customItems.setPayloadFactory(() => customPayload(ctx));
 		if (settings.showCustomItems) customItems.refresh();
+	};
+
+	const resetWorktrees = (ctx: ExtensionContext): void => {
+		tracker?.dispose();
+		tracker = undefined;
 		// A hidden worktree line must not pay for git/gh polling.
 		if (!settings.showWorktrees) return;
 		const exec: ExtensionAPI["exec"] = (command, args, options) => pi.exec(command, args, options);
@@ -463,7 +507,15 @@ export default function statuslineExtension(pi: ExtensionAPI): void {
 		});
 		tracker = next;
 		if (ctx.mode === "tui") next.start();
-		runInBackground(next.seedFromEntries(ctx.sessionManager.getBranch()));
+		const entries = ctx.sessionManager.getBranch();
+		for (let i = entries.length - 1; i >= 0; i--) {
+			const entry = entries[i];
+			if (entry.type !== "custom" || entry.customType !== WORKTREES_CLEARED) continue;
+			// A clear also suppresses the implicit cwd worktree until explicitly targeted again.
+			runInBackground(next.seedFromEntries(entries.slice(i + 1)));
+			return;
+		}
+		runInBackground(next.seedFromEntries(entries));
 		runInBackground(next.includeCurrentWorktree(ctx.cwd));
 	};
 
@@ -522,10 +574,23 @@ export default function statuslineExtension(pi: ExtensionAPI): void {
 	};
 
 	pi.registerCommand("statusline", {
-		description: "Configure the statusline",
-		handler: async (_args, ctx) => {
+		description: "Configure the statusline or clear tracked worktrees",
+		getArgumentCompletions: (prefix) => {
+			if (prefix === "clear" || !"clear".startsWith(prefix)) return null;
+			return [{ value: "clear", label: "clear", description: "Clear this session's worktree and PR line" }];
+		},
+		handler: async (args, ctx) => {
 			if (ctx.mode !== "tui") {
 				ctx.ui.notify("/statusline requires interactive TUI mode", "warning");
+				return;
+			}
+
+			if (args.trim() === "clear") {
+				pi.appendEntry(WORKTREES_CLEARED);
+				resetWorktrees(ctx);
+				fullRedraw.request();
+				requestRender?.();
+				ctx.ui.notify("Cleared tracked worktrees and PRs for this session.", "info");
 				return;
 			}
 
