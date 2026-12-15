@@ -16,7 +16,7 @@ gpt-5.6-sol | pi-extensions:main* ⇡2⇣1 | 40k/1.0m |  97·54  80
 
 Colors come from a selectable [theme](#themes), with context warning thresholds. Every element can be turned off from [`/statusline`](#statusline).
 
-When the full worktree line won't fit, it groups entries by repository. Each worktree shows its clickable PR number or, if there's no PR, its branch without common prefixes such as `feature/` and `fix/`. Dirty, sync and CI markers stay with their entry:
+When the full worktree line won't fit, it groups entries by repository. If checkout names collide, the row adds enough parent directories to distinguish them (for example, `one/api` and `two/api`). Each worktree shows its clickable PR number or, if there's no PR, its branch without common prefixes such as `feature/` and `fix/`. Dirty, sync and CI markers stay with their entry:
 
 ```text
 ⑂ infra: #719✓ ansibleforms-ara* | mre: #33699✗ | rel: ctl-defaults⇡2⇣13 #892●
@@ -380,7 +380,8 @@ Output and reasoning tokens are excluded because they are not prompt-cache candi
 
 ## Worktree/PR tracking behavior
 
-- Only worktrees directly under the configured worktree root and touched on the active Pi session branch are included. Absolute, `~/`, and `$HOME/` spellings of that root all match.
+- Tool calls on the active Pi session branch track worktrees directly under the configured worktree root. Absolute, `~/`, and `$HOME/` spellings of that root all match.
+- The current linked checkout is also included, even outside that root. After `/statusline clear`, explicitly targeting its path or using a relative file path inside it with `read`, `write` or `edit` brings it back. Other checkouts outside the root stay excluded.
 - Worktree paths appearing only inside Bash heredoc payloads are ignored.
 - Merged and closed PR worktrees are hidden.
 - State is rebuilt on reload and tree navigation; deleted worktrees are pruned.

@@ -72,6 +72,8 @@ export type PullRequestChecks = "pending" | "success" | "failure";
 
 export interface SessionWorktree {
 	path: string;
+	/** Stable identity across linked worktrees, even when checkout names collide. */
+	commonDir?: string;
 	repo: string;
 	branch: string;
 	dirty: boolean;
@@ -271,27 +273,52 @@ function stripHeredocBodies(command: string): string {
 	return visible.join("\n");
 }
 
+interface CurrentWorktree {
+	path: string;
+	cwd: string;
+	pattern: RegExp;
+}
+
+function targetsCurrentWorktree(tool: string, input: unknown, current: CurrentWorktree): boolean {
+	if (tool === "read" || tool === "write" || tool === "edit") {
+		const file = (input as { path?: unknown } | undefined)?.path;
+		if (typeof file === "string" && !file.startsWith("~") && !file.startsWith("$")) {
+			const path = resolve(current.cwd, file);
+			return path === current.path || path.startsWith(current.path + "/");
+		}
+	}
+	let found = false;
+	visitStrings(input, (text) => {
+		if (current.pattern.test(text)) found = true;
+	});
+	return found;
+}
+
 export function extractWorktreePathsFromToolCall(
 	toolName: string,
 	input: unknown,
 	worktreeRoot: string,
 	home: string = homedir(),
+	current?: CurrentWorktree,
 ): string[] {
 	const baseName = toolName.slice(toolName.lastIndexOf(".") + 1);
-	if (baseName !== "bash" || !input || typeof input !== "object" || Array.isArray(input)) {
-		return extractWorktreePaths(input, worktreeRoot, home);
+	if (baseName === "bash" && input && typeof input === "object" && !Array.isArray(input)) {
+		const command = (input as { command?: unknown }).command;
+		if (typeof command !== "string") return [];
+		input = stripHeredocBodies(command);
 	}
-
-	const command = (input as { command?: unknown }).command;
-	return typeof command === "string"
-		? extractWorktreePaths(stripHeredocBodies(command), worktreeRoot, home)
-		: [];
+	const paths = extractWorktreePaths(input, worktreeRoot, home);
+	if (current && !paths.includes(current.path) && targetsCurrentWorktree(baseName, input, current)) {
+		paths.push(current.path);
+	}
+	return paths;
 }
 
 export function extractWorktreePathsFromEntries(
 	entries: readonly unknown[],
 	worktreeRoot: string,
 	home: string = homedir(),
+	current?: CurrentWorktree,
 ): string[] {
 	const paths = new Set<string>();
 
@@ -306,7 +333,7 @@ export function extractWorktreePathsFromEntries(
 			if (!block || typeof block !== "object") continue;
 			const toolCall = block as { type?: unknown; name?: unknown; arguments?: unknown };
 			if (toolCall.type !== "toolCall" || typeof toolCall.name !== "string") continue;
-			for (const path of extractWorktreePathsFromToolCall(toolCall.name, toolCall.arguments, worktreeRoot, home)) {
+			for (const path of extractWorktreePathsFromToolCall(toolCall.name, toolCall.arguments, worktreeRoot, home, current)) {
 				paths.add(path);
 			}
 		}
@@ -527,6 +554,7 @@ function isTerminal(worktree: SessionWorktree): boolean {
 function toDisplay(worktree: CachedWorktree): SessionWorktree {
 	const display: SessionWorktree = {
 		path: worktree.path,
+		commonDir: worktree.commonDir,
 		repo: worktree.repo,
 		branch: worktree.branch,
 		dirty: worktree.dirty,
@@ -544,6 +572,7 @@ function sameDisplay(a: CachedWorktree | undefined, b: CachedWorktree): boolean 
 	return Boolean(
 		a &&
 			a.path === b.path &&
+			a.commonDir === b.commonDir &&
 			a.repo === b.repo &&
 			a.branch === b.branch &&
 			a.dirty === b.dirty &&
@@ -734,6 +763,7 @@ function withPullRequest(worktree: CachedWorktree, entry: SharedBranch): CachedW
 
 export class SessionWorktreeTracker {
 	private readonly trackedPaths = new Set<string>();
+	private currentWorktree?: Promise<CurrentWorktree | undefined>;
 	private readonly cache = new Map<string, CachedWorktree>();
 	private readonly inFlight = new Map<string, Promise<void>>();
 	private readonly prInFlight = new Map<string, Promise<void>>();
@@ -776,17 +806,27 @@ export class SessionWorktreeTracker {
 			.sort((a, b) => a.path.localeCompare(b.path));
 	}
 
-	async seedFromEntries(entries: readonly unknown[]): Promise<void> {
-		for (const path of extractWorktreePathsFromEntries(entries, this.host.worktreeRoot, this.host.home)) {
-			this.trackedPaths.add(path);
-		}
+	async seedFromEntries(entries: readonly unknown[], cwd: string, options: { cleared?: boolean } = {}): Promise<void> {
+		// Keep the cwd eligible for explicit touches even when clear suppresses its automatic inclusion.
+		const detection = this.detectCurrentWorktree(cwd).catch(() => undefined);
+		this.currentWorktree = options.cleared ? detection : undefined;
+		const current = await detection;
+		if (this.disposed) return;
+		if (current && !options.cleared) this.trackedPaths.add(current.path);
+		const paths = extractWorktreePathsFromEntries(
+			entries, this.host.worktreeRoot, this.host.home, options.cleared ? current : undefined,
+		);
+		for (const path of paths) this.trackedPaths.add(path);
 		await this.refresh();
 	}
 
 	async observeToolInput(toolName: string, input: unknown): Promise<void> {
 		this.lastActivityAt = this.now();
+		const current = await this.currentWorktree;
+		if (this.disposed) return;
 		const added: string[] = [];
-		for (const path of extractWorktreePathsFromToolCall(toolName, input, this.host.worktreeRoot, this.host.home)) {
+		const paths = extractWorktreePathsFromToolCall(toolName, input, this.host.worktreeRoot, this.host.home, current);
+		for (const path of paths) {
 			if (this.trackedPaths.has(path)) continue;
 			this.trackedPaths.add(path);
 			added.push(path);
@@ -807,7 +847,7 @@ export class SessionWorktreeTracker {
 		this.nudgeAt = this.now() + PR_NUDGE_DELAY_MS;
 	}
 
-	async includeCurrentWorktree(cwd: string): Promise<void> {
+	private async detectCurrentWorktree(cwd: string): Promise<CurrentWorktree | undefined> {
 		const result = await this.host.exec(
 			"git",
 			["--no-optional-locks", "-C", cwd, "rev-parse", "--show-toplevel", "--absolute-git-dir"],
@@ -817,9 +857,10 @@ export class SessionWorktreeTracker {
 		const [topLevel, gitDir] = result.stdout.trim().split(/\r?\n/);
 		if (!topLevel || !gitDir?.replaceAll("\\", "/").includes("/.git/worktrees/")) return;
 		const path = resolve(topLevel);
-		if (!this.trackedPaths.has(path)) this.trackedPaths.add(path);
-		await this.refreshPath(path);
-		await this.pollPullRequests();
+		const spellings = worktreeRootNeedles(path, this.host.home)
+			.map((needle) => needle.slice(0, -1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+		const pattern = new RegExp("(?:^|[\\s'\"=;|&()<>])(?:" + spellings.join("|") + ")(?=$|[/\\s'\";|&()<>])");
+		return { path, cwd, pattern };
 	}
 
 	/** Re-reads local git state for every tracked worktree, then looks up whatever PRs are due. */

@@ -203,6 +203,38 @@ function renderPullRequest(worktree: SessionWorktree, palette: StatuslinePalette
 	return { number, check };
 }
 
+function repositoryLabels(worktrees: SessionWorktree[], settings: StatuslineSettings): Map<string, string> {
+	const byAlias = new Map<string, Set<string>>();
+	for (const worktree of worktrees) {
+		const alias = repoAlias(worktree.repo, settings.repoAliases);
+		const ids = byAlias.get(alias) ?? new Set<string>();
+		ids.add(worktree.commonDir ?? worktree.repo);
+		byAlias.set(alias, ids);
+	}
+
+	const labels = new Map<string, string>();
+	for (const [alias, ids] of byAlias) {
+		const keys = [...ids];
+		if (keys.length === 1) {
+			labels.set(keys[0], alias);
+			continue;
+		}
+		// Use the shortest distinguishing suffix of the main checkout paths.
+		const paths = keys.map((id) => id.replace(/\/\.git$/, "").split("/"));
+		if (paths.every((path) => path.at(-1) === paths[0].at(-1))) {
+			for (const path of paths) path[path.length - 1] = alias;
+		}
+		let depth = 0;
+		let names: string[];
+		do {
+			depth++;
+			names = paths.map((path) => path.slice(-depth).join("/"));
+		} while (new Set(names).size < ids.size && paths.some((path) => path.length > depth));
+		keys.forEach((id, i) => labels.set(id, names[i].replace(/[\x00-\x1f\x7f]/g, "?")));
+	}
+	return labels;
+}
+
 const BRANCH_PREFIX = /^(?:feature|feat|fix|bugfix|hotfix|chore|refactor|docs|test)\//;
 
 function renderWorktreeLine(
@@ -214,9 +246,10 @@ function renderWorktreeLine(
 ): string {
 	const prefix = styled(palette.dim, "⑂") + " ";
 	const separator = styled(palette.dim, " | ");
+	const labels = repositoryLabels(worktrees, settings);
 	const items = worktrees.map((worktree) => ({
 		worktree,
-		alias: repoAlias(worktree.repo, settings.repoAliases),
+		alias: labels.get(worktree.commonDir ?? worktree.repo)!,
 		pr: renderPullRequest(worktree, palette, hyperlinks),
 	}));
 	const full = prefix + items.map(({ worktree, alias, pr }) => {
@@ -229,9 +262,10 @@ function renderWorktreeLine(
 	// Group by repository, not display alias, in first-seen order.
 	const groups = new Map<string, typeof items>();
 	for (const item of items) {
-		const group = groups.get(item.worktree.repo);
+		const id = item.worktree.commonDir ?? item.worktree.repo;
+		const group = groups.get(id);
 		if (group) group.push(item);
-		else groups.set(item.worktree.repo, [item]);
+		else groups.set(id, [item]);
 	}
 
 	const parts: string[] = [];
@@ -511,12 +545,10 @@ export default function statuslineExtension(pi: ExtensionAPI): void {
 		for (let i = entries.length - 1; i >= 0; i--) {
 			const entry = entries[i];
 			if (entry.type !== "custom" || entry.customType !== WORKTREES_CLEARED) continue;
-			// A clear also suppresses the implicit cwd worktree until explicitly targeted again.
-			runInBackground(next.seedFromEntries(entries.slice(i + 1)));
+			runInBackground(next.seedFromEntries(entries.slice(i + 1), ctx.cwd, { cleared: true }));
 			return;
 		}
-		runInBackground(next.seedFromEntries(entries));
-		runInBackground(next.includeCurrentWorktree(ctx.cwd));
+		runInBackground(next.seedFromEntries(entries, ctx.cwd));
 	};
 
 	/** Adopt a new settings snapshot: apply it live, then persist in the background. */

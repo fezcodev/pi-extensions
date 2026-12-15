@@ -249,16 +249,14 @@ test("entry reconstruction counts targeted tool calls but ignores prose, heredoc
 test("/statusline clear forgets the current branch's worktrees until targeted again", async (t) => {
 	const root = process.env.PI_EXT_HERMETIC_ROOT;
 	assert.ok(root);
-	const old = await fixtureWorktree("old", "fix/old", root);
+	const old = await fixtureWorktree("old", "fix/old", join(root, "outside"));
 	const fresh = await fixtureWorktree("fresh", "fix/fresh", root);
 	const mock = createMockPi();
-	let cwdProbes = 0;
 	Object.assign(mock.rawPi, {
 		async exec(command: string, args: string[]) {
 			const result = { stdout: "", stderr: "", code: 0, killed: false, truncated: false };
 			if (command !== "git") return { ...result, code: 1 };
 			if (args.includes("rev-parse")) {
-				cwdProbes++;
 				return { ...result, stdout: old.path + "\n" + old.gitDir };
 			}
 			return { ...result, stdout: gitStatusOutput(args.includes(fresh.path) ? "fix/fresh" : "fix/old") };
@@ -301,15 +299,53 @@ test("/statusline clear forgets the current branch's worktrees until targeted ag
 	emit("session_tree");
 	await eventually(() => row().includes("fix/fresh"));
 	assert.ok(!row().includes("fix/old"));
-	assert.equal(cwdProbes, 1);
 	await clear();
+	emit("tool_call", { toolName: "read", input: { path: join(old.path, "README.md") } });
+	await eventually(() => row().includes("fix/old"));
 	branch.push(touch(old.path));
 	emit("session_tree");
 	await eventually(() => row().includes("fix/old"));
 	assert.ok(!row().includes("fix/fresh"));
-	branch.splice(1);
+	branch.length = 0;
 	emit("session_tree");
-	assert.equal(cwdProbes, 2, "navigating before clear restores implicit cwd tracking");
+	await eventually(() => row().includes("fix/old"));
+});
+
+test("a cleared out-of-root cwd matches only its own paths, live and in history", async (t) => {
+	const fixture = await fixtureWorktree("app.v2");
+	t.after(() => rm(fixture.root, { recursive: true, force: true }));
+	const sibling = await fixtureWorktree("app.v2-next", "fix/neighbor", fixture.root);
+	const cwd = join(fixture.path, "src");
+	const makeTracker = () => {
+		const tracker = new SessionWorktreeTracker({
+			home: join(fixture.root, "home"),
+			worktreeRoot: join(fixture.root, "configured-root"),
+			cacheDir: join(fixture.root, "cache"),
+			exec: async (command, args) => {
+				const stdout = args.includes("rev-parse")
+					? fixture.path + "\n" + fixture.gitDir
+					: gitStatusOutput("feature/statusline");
+				return { stdout, stderr: "", code: command === "git" ? 0 : 1, killed: false, truncated: false };
+			},
+		});
+		t.after(() => tracker.dispose());
+		return tracker;
+	};
+	const tracker = makeTracker();
+	await tracker.seedFromEntries([], cwd, { cleared: true });
+	await tracker.observeToolInput("read", { path: sibling.path });
+	await tracker.observeToolInput("bash", { command: "ls " + sibling.path + " ~/repos/worktrees/appXv2" });
+	await tracker.observeToolInput("bash", { command: "cat <<EOF\n" + fixture.path + "\nEOF" });
+	assert.deepEqual(tracker.getWorktrees(), []);
+	await tracker.observeToolInput("bash", { command: 'git -C "$HOME/repos/worktrees/app.v2" status' });
+	assert.deepEqual(tracker.getWorktrees().map((w) => w.path), [fixture.path]);
+
+	const replay = makeTracker();
+	await replay.seedFromEntries([{
+		type: "message",
+		message: { role: "assistant", content: [{ type: "toolCall", name: "read", arguments: { path: "../README.md" } }] },
+	}], cwd, { cleared: true });
+	assert.deepEqual(replay.getWorktrees().map((w) => w.path), [fixture.path]);
 });
 
 test("parseGitStatus derives branch, dirty state, ahead/behind, head, and upstream", () => {
@@ -557,6 +593,7 @@ test("SessionWorktreeTracker keeps the last known PR through failed lookups", as
 	assert.deepEqual(tracker.getWorktrees(), [
 		{
 			path: fixture.path,
+			commonDir: join(fixture.root, "pi-extensions", ".git"),
 			repo: "pi-extensions",
 			branch: "feature/statusline",
 			dirty: false,

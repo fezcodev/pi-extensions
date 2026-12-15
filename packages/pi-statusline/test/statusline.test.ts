@@ -579,6 +579,22 @@ test("a crowded row groups mixed PRs and branches by repo, then expands at the e
 	assert.equal(row(visibleWidth(compact) - 1), "⑂ infra: #719*⇡2✓ ansibleforms-ara*⇡1⇣13 #720● | mre: #33699✗ +1 more");
 });
 
+test("same-named repositories get distinct headings even without hyperlinks", () => {
+	const checkout = (parent: string, pr = 42) => ({
+		...GATED_DATA.worktrees[0], repo: "api", commonDir: "/src/" + parent + "/api/.git",
+		branch: "feature/a-long-branch-name-for-compact-mode", pr,
+	});
+	const data = { ...GATED_DATA, worktrees: [checkout("one"), checkout("two"), checkout("one", 43)] };
+	const row = (width: number) => stripAnsi(renderStatusline(data, width)[1]);
+	assert.equal(row(60), "⑂ one/api: #42 #43 | two/api: #42");
+	assert.match(row(300), /one\/api:feature.*two\/api:feature/);
+	data.worktrees = [checkout("one/src"), checkout("two/src")];
+	const settings = { ...defaultSettings("/home/test"), repoAliases: { api: "svc" } };
+	assert.equal(stripAnsi(renderStatusline(data, 60, settings)[1]), "⑂ one/src/svc: #42 | two/src/svc: #42");
+	data.worktrees.pop();
+	assert.equal(stripAnsi(renderStatusline(data, 20, settings)[1]), "⑂ svc: #42");
+});
+
 test("compact overflow counts whole worktrees and never clips a clickable PR", () => {
 	const url = "https://github.com/example/r/pull/719";
 	const data: StatuslineData = {
