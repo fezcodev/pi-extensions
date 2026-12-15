@@ -1,5 +1,13 @@
 # @hank-warren/pi-statusline
 
+## 0.15.0
+
+### Minor Changes
+
+- Group worktrees by repository when the full row won't fit. Each worktree shows its clickable PR number or a shortened branch name, with dirty, ahead/behind and CI markers intact. `+N more` counts entries that still don't fit. The full row returns automatically when there's room.
+
+  Use `/statusline clear` to clear the worktree and PR row on the current session branch. The reset survives reload and resume. Targeting a worktree in a tool call brings it back without restoring the others.
+
 ## 0.14.0
 
 ### Minor Changes
