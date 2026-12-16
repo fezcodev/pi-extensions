@@ -34,6 +34,7 @@ import {
 	PR_UNSUPPORTED_RETRY_MS,
 	parseGitStatus,
 	parsePullRequestResponse,
+	readGhStackState,
 	readWorktreeMetadata,
 	SessionWorktreeTracker,
 	selectPullRequest,
@@ -887,6 +888,11 @@ test("isPullRequestAction spots commands that change a PR or start its CI", () =
 		"gh pr ready 76",
 		"gh pr close 76 && echo done",
 		"gh pr reopen 76",
+		"gh stack submit --auto",
+		"gh stack push",
+		"gh stack sync --prune",
+		"gh stack merge --yes",
+		"gh stack link branch-a branch-b",
 		"git push -u origin HEAD",
 		"git -C ~/repos/worktrees/x push",
 		"git -c push.default=current push",
@@ -1170,4 +1176,210 @@ test("streams close while a session is dormant and reopen with its next tool cal
 
 	await tracker.refresh();
 	assert.equal(events.state.watched.length, 1);
+});
+
+test("readGhStackState parses schema v1 stack files and builds GitHub stack URLs", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-statusline-gh-stack-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+
+	assert.deepEqual(await readGhStackState(dir), []);
+
+	await writeFile(
+		join(dir, "gh-stack"),
+		JSON.stringify({
+			schemaVersion: 1,
+			repository: "github.com:fezcodev/freeuse",
+			stacks: [
+				{
+					number: 7,
+					trunk: { branch: "main", head: "aaa" },
+					branches: [
+						{ branch: "auth", pullRequest: { number: 10, url: "https://github.com/fezcodev/freeuse/pull/10", merged: true } },
+						{ branch: "api", pullRequest: { number: 11, url: "https://github.com/fezcodev/freeuse/pull/11" } },
+						{ branch: "ui" },
+					],
+				},
+				{
+					trunk: { branch: "main" },
+					branches: [{ branch: "local-a" }, { branch: "local-b" }],
+				},
+			],
+		}),
+	);
+
+	const stacks = await readGhStackState(dir);
+	assert.equal(stacks.length, 2);
+	assert.deepEqual(stacks[0], {
+		key: "#7",
+		number: 7,
+		url: "https://github.com/fezcodev/freeuse/stack/7",
+		trunk: "main",
+		branches: [
+			{ branch: "auth", prNumber: 10, prUrl: "https://github.com/fezcodev/freeuse/pull/10", merged: true },
+			{ branch: "api", prNumber: 11, prUrl: "https://github.com/fezcodev/freeuse/pull/11" },
+			{ branch: "ui" },
+		],
+	});
+	assert.equal(stacks[1]?.number, undefined);
+	assert.equal(stacks[1]?.url, undefined);
+	assert.equal(stacks[1]?.key, "local:main:local-a/local-b");
+});
+
+test("SessionWorktreeTracker tracks gh-stack layers in one GraphQL batch, rolls up CI, and hides when all layers merge", async (t) => {
+	const fixture = await fixtureWorktree("stack-wt", "api");
+	t.after(() => rm(fixture.root, { recursive: true, force: true }));
+	const commonDir = join(fixture.root, "pi-extensions", ".git");
+	await writeFile(
+		join(commonDir, "gh-stack"),
+		JSON.stringify({
+			schemaVersion: 1,
+			repository: "github.com:hank-warren/pi-extensions",
+			stacks: [
+				{
+					number: 7,
+					trunk: { branch: "main" },
+					branches: [
+						{ branch: "auth", pullRequest: { number: 10, url: "https://github.com/hank-warren/pi-extensions/pull/10" } },
+						{ branch: "api", pullRequest: { number: 11, url: "https://github.com/hank-warren/pi-extensions/pull/11" } },
+						{ branch: "ui", pullRequest: { number: 12, url: "https://github.com/hank-warren/pi-extensions/pull/12" } },
+					],
+				},
+			],
+		}),
+	);
+
+	let now = 1_000_000;
+	const prs = new Map<string, FakeNode[]>([
+		["auth", [{ number: 10, state: "MERGED" }]],
+		["api", [{ number: 11, state: "OPEN", rollup: "SUCCESS" }]],
+		["ui", [{ number: 12, state: "OPEN", rollup: "FAILURE" }]],
+	]);
+	const github = fakeGitHub(prs);
+	const events = fakeEventSource();
+	const tracker = new SessionWorktreeTracker({
+		worktreeRoot: join(fixture.root, "home", "repos", "worktrees"),
+		home: join(fixture.root, "home"),
+		cacheDir: join(fixture.root, "cache"),
+		now: () => now,
+		eventStreams: events.factory,
+		exec: async (command, args) =>
+			command === "git"
+				? { stdout: gitStatusOutput("api"), stderr: "", code: 0, killed: false, truncated: false }
+				: github.respond(args),
+	});
+	t.after(() => tracker.dispose());
+
+	await tracker.observeToolInput("read", { path: join(fixture.path, "README.md") });
+	assert.deepEqual(github.calls, [["api", "auth", "ui"]], "all layers of the stack ride in one query");
+	assert.deepEqual(tracker.getWorktrees()[0]?.stack, {
+		key: "#7",
+		number: 7,
+		url: "https://github.com/hank-warren/pi-extensions/stack/7",
+		activeCount: 2,
+		totalCount: 3,
+		position: 2,
+		checks: "failure",
+	});
+	assert.deepEqual(events.state.watched, [
+		"https://github.com/hank-warren/pi-extensions/pull/11",
+		"https://github.com/hank-warren/pi-extensions/pull/12",
+	]);
+
+	// Even when the checked-out layer merges, the stack stays visible while another layer is open.
+	prs.set("api", [{ number: 11, state: "MERGED" }]);
+	prs.set("ui", [{ number: 12, state: "OPEN", rollup: "SUCCESS" }]);
+	events.state.emit("https://github.com/hank-warren/pi-extensions/pull/12", "event");
+	now += PR_EVENT_SETTLE_MS;
+	await tracker.pollPullRequests();
+	assert.equal(tracker.getWorktrees()[0]?.stack?.activeCount, 1);
+	assert.equal(tracker.getWorktrees()[0]?.stack?.checks, "success");
+
+	// Once every layer is merged, the stack leaves the statusline.
+	prs.set("ui", [{ number: 12, state: "MERGED" }]);
+	events.state.emit("https://github.com/hank-warren/pi-extensions/pull/12", "event");
+	now += PR_EVENT_SETTLE_MS;
+	await tracker.pollPullRequests();
+	assert.deepEqual(tracker.getWorktrees(), []);
+});
+
+test("SessionWorktreeTracker tracks a main checkout while on a gh-stack branch and drops it off-stack", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-statusline-main-stack-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const repoPath = join(root, "freeuse");
+	const gitDir = join(repoPath, ".git");
+	await mkdir(gitDir, { recursive: true });
+	await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/layer2\n");
+	await writeFile(
+		join(gitDir, "gh-stack"),
+		JSON.stringify({
+			schemaVersion: 1,
+			repository: "github.com:fezcodev/freeuse",
+			stacks: [{ number: 3, trunk: { branch: "main" }, branches: [{ branch: "layer1" }, { branch: "layer2" }] }],
+		}),
+	);
+
+	let currentBranch = "layer2";
+	const github = fakeGitHub(new Map([["layer1", [{ number: 5, state: "OPEN", rollup: "PENDING" }]]]));
+	const tracker = new SessionWorktreeTracker({
+		worktreeRoot: join(root, "worktrees"),
+		home: root,
+		cacheDir: join(root, "cache"),
+		now: () => 1_000_000,
+		exec: async (command, args) => {
+			if (command === "git" && args.includes("rev-parse")) {
+				return { stdout: `${repoPath}\n${gitDir}\n`, stderr: "", code: 0, killed: false, truncated: false };
+			}
+			if (command === "git") {
+				return { stdout: gitStatusOutput(currentBranch), stderr: "", code: 0, killed: false, truncated: false };
+			}
+			return github.respond(args);
+		},
+	});
+	t.after(() => tracker.dispose());
+
+	await tracker.seedFromEntries([], repoPath);
+	assert.equal(tracker.getWorktrees().length, 1);
+	assert.equal(tracker.getWorktrees()[0]?.stack?.number, 3);
+	assert.equal(tracker.getWorktrees()[0]?.stack?.checks, "pending");
+
+	// Switching back to trunk removes the main checkout from the worktree row.
+	currentBranch = "main";
+	await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+	await tracker.refresh();
+	assert.deepEqual(tracker.getWorktrees(), []);
+});
+
+test("SessionWorktreeTracker orders tracked worktrees by most recent touch", async (t) => {
+	const first = await fixtureWorktree("alpha", "feat/alpha");
+	t.after(() => rm(first.root, { recursive: true, force: true }));
+	const second = await fixtureWorktree("beta", "feat/beta", first.root);
+	const github = fakeGitHub(new Map());
+	let changes = 0;
+	const tracker = new SessionWorktreeTracker({
+		worktreeRoot: join(first.root, "home", "repos", "worktrees"),
+		home: join(first.root, "home"),
+		cacheDir: join(first.root, "cache"),
+		now: () => 1_000_000,
+		onChange: () => changes++,
+		exec: async (command, args) =>
+			command === "git"
+				? {
+						stdout: gitStatusOutput(args[2] === first.path ? "feat/alpha" : "feat/beta"),
+						stderr: "",
+						code: 0,
+						killed: false,
+						truncated: false,
+					}
+				: github.respond(args),
+	});
+	t.after(() => tracker.dispose());
+
+	await tracker.observeToolInput("read", { path: join(first.path, "a.ts") });
+	await tracker.observeToolInput("read", { path: join(second.path, "b.ts") });
+	assert.deepEqual(tracker.getWorktrees().map((w) => w.branch), ["feat/beta", "feat/alpha"]);
+
+	const before = changes;
+	await tracker.observeToolInput("read", { path: join(first.path, "a.ts") });
+	assert.deepEqual(tracker.getWorktrees().map((w) => w.branch), ["feat/alpha", "feat/beta"]);
+	assert.ok(changes > before, "touching an older worktree notifies the footer");
 });

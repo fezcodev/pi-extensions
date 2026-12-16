@@ -1,5 +1,15 @@
 # @hank-warren/pi-statusline
 
+## 0.16.0
+
+### Minor Changes
+
+- Rework crowded worktree formatting and add `gh stack` support.
+
+  When the full worktree row won't fit, keep flat `repo:item | repo:item` separators with normal marker spacing and drop branch names in favor of clickable PR (`repo:#N`) or GitHub Stack (`repo:stack #N`) links. Crowded rows prioritize failing and running checks, then other PRs/stacks, then plain branches — ordered by most recent touch within each tier — drop ahead/behind counts before hiding entries, and summarize omitted items by state (for example `+4 ✓ · 3 branches`).
+
+  Track repositories using `gh stack` (`.git/gh-stack`, schema v1) in both linked worktrees and the current main checkout. Active stack layers share one GraphQL PR lookup and Event Streams subscription, roll up CI checks (`✗` > `●` > `✓`), collapse duplicate worktrees from the same stack into one clickable `repo:stack #N` slot, and stay visible until every layer merges.
+
 ## 0.15.0
 
 ### Minor Changes

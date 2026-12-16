@@ -43,6 +43,7 @@ import { resolvePalette, type StatuslinePalette, STATUSLINE_THEMES } from "./the
 import { type UsageSnapshot, usageBand, UsageTracker } from "./usage.ts";
 import {
 	type GitRepositoryStatus,
+	type PullRequestChecks,
 	readGitStatus,
 	type SessionWorktree,
 	SessionWorktreeTracker,
@@ -151,18 +152,27 @@ export function formatTokenCount(tokens: number): string {
 	return `${safeTokens}`;
 }
 
-function renderGitMarkers(status: GitRepositoryStatus, palette: StatuslinePalette, compact: boolean): string {
+function renderGitMarkers(status: GitRepositoryStatus, palette: StatuslinePalette, showSync = true): string {
 	let markers = status.dirty ? styled(palette.warn, "*") : "";
-	if (!compact && (status.ahead > 0 || status.behind > 0)) markers += " ";
-	if (status.ahead > 0) markers += styled(palette.ok, `⇡${status.ahead}`);
-	if (status.behind > 0) markers += styled(palette.caution, `⇣${status.behind}`);
+	if (showSync && (status.ahead > 0 || status.behind > 0)) {
+		markers += " ";
+		if (status.ahead > 0) markers += styled(palette.ok, `⇡${status.ahead}`);
+		if (status.behind > 0) markers += styled(palette.caution, `⇣${status.behind}`);
+	}
 	return markers;
 }
 
-function renderRepository(name: string, status: GitRepositoryStatus, palette: StatuslinePalette): string {
+function renderRepository(
+	name: string,
+	status: GitRepositoryStatus,
+	palette: StatuslinePalette,
+	showSync = true,
+): string {
 	return (
-		styled(palette.path, name) + styled(palette.dim, ":") + styled(palette.branch, status.branch) +
-		renderGitMarkers(status, palette, false)
+		styled(palette.path, name) +
+		styled(palette.dim, ":") +
+		styled(palette.branch, status.branch) +
+		renderGitMarkers(status, palette, showSync)
 	);
 }
 
@@ -174,6 +184,26 @@ function renderCacheCelebrationLine(
 ): string {
 	const badge = renderCacheBadge(celebration.percent, celebration.frame, style, palette);
 	return `${summary}${styled(palette.dim, " | ")}${badge}`;
+}
+
+function renderCheckMark(checks: PullRequestChecks | undefined, palette: StatuslinePalette): string {
+	if (!checks) return "";
+	const [mark, markColor] = {
+		success: ["✓", palette.ok],
+		failure: ["✗", palette.danger],
+		pending: ["●", palette.caution],
+	}[checks];
+	return styled(markColor, mark);
+}
+
+function mergeCheckStates(
+	a: PullRequestChecks | undefined,
+	b: PullRequestChecks | undefined,
+): PullRequestChecks | undefined {
+	if (a === "failure" || b === "failure") return "failure";
+	if (a === "pending" || b === "pending") return "pending";
+	if (a === "success" || b === "success") return "success";
+	return undefined;
 }
 
 function renderPullRequest(worktree: SessionWorktree, palette: StatuslinePalette, hyperlinks: boolean) {
@@ -188,19 +218,44 @@ function renderPullRequest(worktree: SessionWorktree, palette: StatuslinePalette
 					? palette.danger
 					: palette.dim;
 	const label = `#${worktree.pr}`;
-	const number = hyperlinks && worktree.prUrl
-		? hyperlink(styled(`${color}${UNDERLINE}`, label), worktree.prUrl)
+	const linked = Boolean(hyperlinks && worktree.prUrl);
+	const number = linked
+		? hyperlink(styled(`${color}${UNDERLINE}`, label), worktree.prUrl!)
 		: styled(color, label);
-	let check = "";
-	if (state === "OPEN" && worktree.prChecks) {
-		const [mark, markColor] = {
-			success: ["✓", palette.ok],
-			failure: ["✗", palette.danger],
-			pending: ["●", palette.caution],
-		}[worktree.prChecks];
-		check = styled(markColor, mark);
+	const checks = state === "OPEN" ? worktree.prChecks : undefined;
+	return { number, check: renderCheckMark(checks, palette), checks, linked };
+}
+
+function collapseStacks(worktrees: SessionWorktree[]): SessionWorktree[] {
+	const collapsed: SessionWorktree[] = [];
+	const seen = new Map<string, number>();
+	for (const worktree of worktrees) {
+		if (!worktree.stack) {
+			collapsed.push(worktree);
+			continue;
+		}
+		const stackId = `${worktree.commonDir ?? worktree.repo}\0${worktree.stack.key}`;
+		const existingIndex = seen.get(stackId);
+		if (existingIndex === undefined) {
+			seen.set(stackId, collapsed.length);
+			collapsed.push({ ...worktree, stack: { ...worktree.stack } });
+			continue;
+		}
+		const target = collapsed[existingIndex]!;
+		const targetStack = target.stack!;
+		const checks = mergeCheckStates(targetStack.checks, worktree.stack.checks);
+		target.dirty = target.dirty || worktree.dirty;
+		if (targetStack.number === undefined && worktree.stack.number !== undefined) {
+			targetStack.number = worktree.stack.number;
+		}
+		if (targetStack.url === undefined && worktree.stack.url !== undefined) {
+			targetStack.url = worktree.stack.url;
+		}
+		targetStack.activeCount = Math.max(targetStack.activeCount, worktree.stack.activeCount);
+		targetStack.totalCount = Math.max(targetStack.totalCount, worktree.stack.totalCount);
+		if (checks !== undefined) targetStack.checks = checks;
 	}
-	return { number, check };
+	return collapsed;
 }
 
 function repositoryLabels(worktrees: SessionWorktree[], settings: StatuslineSettings): Map<string, string> {
@@ -237,6 +292,132 @@ function repositoryLabels(worktrees: SessionWorktree[], settings: StatuslineSett
 
 const BRANCH_PREFIX = /^(?:feature|feat|fix|bugfix|hotfix|chore|refactor|docs|test)\//;
 
+interface RenderableWorktree {
+	worktree: SessionWorktree;
+	alias: string;
+	pr?: ReturnType<typeof renderPullRequest>;
+	checks?: PullRequestChecks;
+	isPrOrStack: boolean;
+	hasLink: boolean;
+}
+
+function renderStackLabel(
+	worktree: SessionWorktree,
+	palette: StatuslinePalette,
+	hyperlinks: boolean,
+): { text: string; linked: boolean } | undefined {
+	const stack = worktree.stack;
+	if (!stack || stack.number === undefined) return undefined;
+	const label = `stack #${stack.number}`;
+	const linked = Boolean(hyperlinks && stack.url);
+	const text = linked ? hyperlink(styled(`${palette.ok}${UNDERLINE}`, label), stack.url!) : styled(palette.ok, label);
+	return { text, linked };
+}
+
+function renderFullItem(item: RenderableWorktree, palette: StatuslinePalette, hyperlinks: boolean): string {
+	const { worktree, alias, pr } = item;
+	const stackLabel = renderStackLabel(worktree, palette, hyperlinks);
+	if (stackLabel && worktree.stack) {
+		let part = styled(palette.path, alias) + styled(palette.dim, ":") + stackLabel.text;
+		if (worktree.dirty) part += styled(palette.warn, "*");
+		if (worktree.stack.activeCount > 1) part += " " + styled(palette.dim, `(${worktree.stack.activeCount})`);
+		const check = renderCheckMark(worktree.stack.checks, palette);
+		if (check) part += " " + check;
+		return part;
+	}
+	let part = renderRepository(alias, worktree, palette, true);
+	if (worktree.stack) {
+		const tag =
+			worktree.stack.position !== undefined
+				? `[${worktree.stack.position}/${worktree.stack.totalCount}]`
+				: `(${worktree.stack.activeCount})`;
+		part += " " + styled(palette.dim, tag);
+	}
+	if (pr) {
+		part += " " + pr.number;
+		const check = pr.check || renderCheckMark(worktree.stack?.checks, palette);
+		if (check) part += " " + check;
+	} else if (worktree.stack?.checks) {
+		part += " " + renderCheckMark(worktree.stack.checks, palette);
+	}
+	return part;
+}
+
+function renderCompactItem(
+	item: RenderableWorktree,
+	palette: StatuslinePalette,
+	hyperlinks: boolean,
+	showSync: boolean,
+): string {
+	const { worktree, alias, pr } = item;
+	const repoPrefix = styled(palette.path, alias) + styled(palette.dim, ":");
+	const stackLabel = renderStackLabel(worktree, palette, hyperlinks);
+	if (stackLabel && worktree.stack) {
+		let part = repoPrefix + stackLabel.text;
+		if (worktree.dirty) part += styled(palette.warn, "*");
+		const check = renderCheckMark(worktree.stack.checks, palette);
+		if (check) part += " " + check;
+		return part;
+	}
+	if (pr) {
+		let part = repoPrefix + pr.number + renderGitMarkers(worktree, palette, showSync);
+		if (worktree.stack) {
+			const tag =
+				worktree.stack.position !== undefined
+					? `[${worktree.stack.position}/${worktree.stack.totalCount}]`
+					: `(${worktree.stack.activeCount})`;
+			part += " " + styled(palette.dim, tag);
+		}
+		const check = pr.check || renderCheckMark(worktree.stack?.checks, palette);
+		if (check) part += " " + check;
+		return part;
+	}
+	const shortBranch = worktree.branch.replace(BRANCH_PREFIX, "");
+	let part = repoPrefix + styled(palette.branch, shortBranch) + renderGitMarkers(worktree, palette, showSync);
+	if (worktree.stack) {
+		const tag =
+			worktree.stack.position !== undefined
+				? `[${worktree.stack.position}/${worktree.stack.totalCount}]`
+				: `(${worktree.stack.activeCount})`;
+		part += " " + styled(palette.dim, tag);
+		const check = renderCheckMark(worktree.stack.checks, palette);
+		if (check) part += " " + check;
+	}
+	return part;
+}
+
+function compactPriority(item: RenderableWorktree): number {
+	if (item.checks === "failure") return 0;
+	if (item.checks === "pending") return 1;
+	if (item.isPrOrStack) return 2;
+	return 3;
+}
+
+function renderTypedOverflow(omitted: readonly RenderableWorktree[], palette: StatuslinePalette): string {
+	let failed = 0;
+	let pending = 0;
+	let passed = 0;
+	let otherPrs = 0;
+	let branches = 0;
+	for (const item of omitted) {
+		if (!item.isPrOrStack) {
+			branches++;
+			continue;
+		}
+		if (item.checks === "failure") failed++;
+		else if (item.checks === "pending") pending++;
+		else if (item.checks === "success") passed++;
+		else otherPrs++;
+	}
+	const buckets: string[] = [];
+	if (failed > 0) buckets.push(styled(palette.dim, `${failed} `) + styled(palette.danger, "✗"));
+	if (pending > 0) buckets.push(styled(palette.dim, `${pending} `) + styled(palette.caution, "●"));
+	if (passed > 0) buckets.push(styled(palette.dim, `${passed} `) + styled(palette.ok, "✓"));
+	if (otherPrs > 0) buckets.push(styled(palette.dim, `${otherPrs} ${otherPrs === 1 ? "PR" : "PRs"}`));
+	if (branches > 0) buckets.push(styled(palette.dim, `${branches} ${branches === 1 ? "branch" : "branches"}`));
+	return styled(palette.dim, "+") + buckets.join(styled(palette.dim, " · "));
+}
+
 function renderWorktreeLine(
 	worktrees: SessionWorktree[],
 	settings: StatuslineSettings,
@@ -246,49 +427,70 @@ function renderWorktreeLine(
 ): string {
 	const prefix = styled(palette.dim, "⑂") + " ";
 	const separator = styled(palette.dim, " | ");
-	const labels = repositoryLabels(worktrees, settings);
-	const items = worktrees.map((worktree) => ({
-		worktree,
-		alias: labels.get(worktree.commonDir ?? worktree.repo)!,
-		pr: renderPullRequest(worktree, palette, hyperlinks),
-	}));
-	const full = prefix + items.map(({ worktree, alias, pr }) => {
-		let part = renderRepository(alias, worktree, palette);
-		if (pr) part += " " + pr.number + (pr.check ? " " + pr.check : "");
-		return part;
-	}).join(separator);
+	const normalized = collapseStacks(worktrees);
+	const labels = repositoryLabels(normalized, settings);
+	const items: RenderableWorktree[] = normalized.map((worktree) => {
+		const pr = renderPullRequest(worktree, palette, hyperlinks);
+		const stackLink = Boolean(hyperlinks && worktree.stack?.number !== undefined && worktree.stack.url);
+		const checks = worktree.stack ? mergeCheckStates(worktree.stack.checks, pr?.checks) : pr?.checks;
+		return {
+			worktree,
+			alias: labels.get(worktree.commonDir ?? worktree.repo)!,
+			pr,
+			checks,
+			isPrOrStack: pr !== undefined || worktree.stack !== undefined,
+			hasLink: Boolean(pr?.linked || stackLink),
+		};
+	});
+
+	// Pass 1: full detail, identical to the classic layout when everything fits.
+	const full = prefix + items.map((item) => renderFullItem(item, palette, hyperlinks)).join(separator);
 	if (visibleWidth(full) <= width) return full;
 
-	// Group by repository, not display alias, in first-seen order.
-	const groups = new Map<string, typeof items>();
-	for (const item of items) {
-		const id = item.worktree.commonDir ?? item.worktree.repo;
-		const group = groups.get(id);
-		if (group) group.push(item);
-		else groups.set(id, [item]);
-	}
+	// Crowded passes prioritize failing and running PRs/stacks, then other PRs/stacks, then plain branches,
+	// preserving recency order within each bucket.
+	const prioritized = items
+		.map((item, index) => ({ item, index, rank: compactPriority(item) }))
+		.sort((a, b) => a.rank - b.rank || a.index - b.index)
+		.map(({ item }) => item);
 
-	const parts: string[] = [];
-	for (const group of groups.values()) {
-		let lead = (parts.length ? separator : "") + styled(palette.path, group[0].alias) + styled(palette.dim, ": ");
-		for (const { worktree, pr } of group) {
-			const id = pr?.number ?? styled(palette.branch, worktree.branch.replace(BRANCH_PREFIX, ""));
-			parts.push(lead + id + renderGitMarkers(worktree, palette, true) + (pr?.check ?? ""));
-			lead = " ";
+	// Pass 2: flat `repo:#PR` / `repo:stack #N` with normal spacing and sync counts.
+	const compactWithSync =
+		prefix + prioritized.map((item) => renderCompactItem(item, palette, hyperlinks, true)).join(separator);
+	if (visibleWidth(compactWithSync) <= width) return compactWithSync;
+
+	// Pass 3: drop ahead/behind sync counts before hiding any worktree.
+	const compactParts = prioritized.map((item) => renderCompactItem(item, palette, hyperlinks, false));
+	const compactNoSync = prefix + compactParts.join(separator);
+	if (visibleWidth(compactNoSync) <= width) return compactNoSync;
+
+	// Pass 4: drop whole items from the right, never splitting an OSC 8 link or PR number.
+	if (compactParts.length === 1 && !prioritized[0]!.isPrOrStack) {
+		return truncateToWidth(prefix + compactParts[0]!, width, "…");
+	}
+	const prefixWidth = visibleWidth(prefix);
+	const separatorWidth = visibleWidth(separator);
+	const partWidths = compactParts.map((part) => visibleWidth(part));
+
+	const fitWithSuffix = (suffixFor: (omitted: readonly RenderableWorktree[]) => string): string | undefined => {
+		let used = prefixWidth + partWidths.reduce((sum, size) => sum + size, 0);
+		for (let keep = compactParts.length - 1; keep >= 0; keep--) {
+			used -= partWidths[keep]!;
+			const keptWidth = used + Math.max(0, keep - 1) * separatorWidth;
+			const joiner = keep > 0 ? separator : "";
+			const suffix = suffixFor(prioritized.slice(keep));
+			if (keptWidth + visibleWidth(joiner) + visibleWidth(suffix) <= width) {
+				return prefix + compactParts.slice(0, keep).join(separator) + joiner + suffix;
+			}
 		}
-	}
+		return undefined;
+	};
 
-	// Drop whole items, never part of an OSC 8 link or its status markers.
-	const widths = parts.map((part) => visibleWidth(part));
-	let used = widths.reduce((sum, size) => sum + size, visibleWidth(prefix));
-	if (used <= width) return prefix + parts.join("");
-	if (parts.length === 1 && !items[0].pr) return truncateToWidth(prefix + parts[0], width, "…");
-	for (let keep = parts.length - 1; keep >= 0; keep--) {
-		used -= widths[keep];
-		const suffix = (keep ? " " : "") + styled(palette.dim, `+${parts.length - keep} more`);
-		if (used + visibleWidth(suffix) <= width) return prefix + parts.slice(0, keep).join("") + suffix;
-	}
-	return truncateToWidth(styled(palette.dim, "+" + parts.length), width, "…");
+	const typed = fitWithSuffix((omitted) => renderTypedOverflow(omitted, palette));
+	if (typed !== undefined) return typed;
+	const fallback = fitWithSuffix((omitted) => styled(palette.dim, `+${omitted.length} more`));
+	if (fallback !== undefined) return fallback;
+	return truncateToWidth(styled(palette.dim, "+" + prioritized.length), width, "…");
 }
 
 /** Home-independent defaults; only `worktreeRoot` varies by host and rendering never reads it. */

@@ -70,6 +70,23 @@ export interface GitRepositoryStatus {
 /** Combined state of an open PR's head-commit checks; absent when it has none. */
 export type PullRequestChecks = "pending" | "success" | "failure";
 
+export interface SessionStack {
+	/** Stable key within a repository so multiple worktrees in the same stack collapse into one entry. */
+	key: string;
+	/** Repo-scoped GitHub stack number when synced with GitHub (e.g. 7 -> `stack #7`). */
+	number?: number;
+	/** Clickable GitHub stack URL (`https://<host>/<owner>/<repo>/stack/<number>`). */
+	url?: string;
+	/** Active (non-merged, non-closed) layers in the stack. */
+	activeCount: number;
+	/** Total layers in the stack. */
+	totalCount: number;
+	/** 1-based position of the checked-out branch in the stack. */
+	position?: number;
+	/** Rolled-up CI check state across active open PRs in the stack (failure > pending > success). */
+	checks?: PullRequestChecks;
+}
+
 export interface SessionWorktree {
 	path: string;
 	/** Stable identity across linked worktrees, even when checkout names collide. */
@@ -83,6 +100,22 @@ export interface SessionWorktree {
 	prState?: string;
 	prUrl?: string;
 	prChecks?: PullRequestChecks;
+	stack?: SessionStack;
+}
+
+export interface LocalStackBranch {
+	branch: string;
+	prNumber?: number;
+	prUrl?: string;
+	merged?: boolean;
+}
+
+export interface LocalStack {
+	key: string;
+	number?: number;
+	url?: string;
+	trunk: string;
+	branches: LocalStackBranch[];
 }
 
 interface CachedWorktree extends SessionWorktree {
@@ -103,6 +136,14 @@ interface CachedWorktree extends SessionWorktree {
 	pendingRef?: string;
 	/** The answer the held PR was selected from, kept so a local commit can re-select without asking GitHub. */
 	candidates?: PullRequestCandidate[];
+	/** Local gh-stack definition when this branch belongs to a stack. */
+	localStack?: LocalStack;
+	/** Remote heads of active stack branches so pushes to any layer make the stack due. */
+	stackRemoteHeads?: Record<string, string>;
+	/** Open PR URLs across active layers of the stack, watched over Event Streams. */
+	stackPrUrls?: string[];
+	/** Monotonic touch sequence for MRU ordering when the statusline is crowded. */
+	touchedOrder?: number;
 }
 
 interface WorktreeMetadata {
@@ -277,9 +318,16 @@ interface CurrentWorktree {
 	path: string;
 	cwd: string;
 	pattern: RegExp;
+	isLinked: boolean;
+	commonDir?: string;
 }
 
+const GH_STACK_COMMAND = /\bgh\s+stack\b/;
+
 function targetsCurrentWorktree(tool: string, input: unknown, current: CurrentWorktree): boolean {
+	if (!current.isLinked) {
+		return tool === "bash" && typeof input === "string" && GH_STACK_COMMAND.test(input);
+	}
 	if (tool === "read" || tool === "write" || tool === "edit") {
 		const file = (input as { path?: unknown } | undefined)?.path;
 		if (typeof file === "string" && !file.startsWith("~") && !file.startsWith("$")) {
@@ -320,7 +368,17 @@ export function extractWorktreePathsFromEntries(
 	home: string = homedir(),
 	current?: CurrentWorktree,
 ): string[] {
-	const paths = new Set<string>();
+	return [...extractWorktreeTouchOrderFromEntries(entries, worktreeRoot, home, current).keys()].sort();
+}
+
+function extractWorktreeTouchOrderFromEntries(
+	entries: readonly unknown[],
+	worktreeRoot: string,
+	home: string = homedir(),
+	current?: CurrentWorktree,
+): Map<string, number> {
+	const touched = new Map<string, number>();
+	let seq = 0;
 
 	for (const entry of entries) {
 		if (!entry || typeof entry !== "object") continue;
@@ -333,13 +391,118 @@ export function extractWorktreePathsFromEntries(
 			if (!block || typeof block !== "object") continue;
 			const toolCall = block as { type?: unknown; name?: unknown; arguments?: unknown };
 			if (toolCall.type !== "toolCall" || typeof toolCall.name !== "string") continue;
-			for (const path of extractWorktreePathsFromToolCall(toolCall.name, toolCall.arguments, worktreeRoot, home, current)) {
-				paths.add(path);
-			}
+			const found = extractWorktreePathsFromToolCall(toolCall.name, toolCall.arguments, worktreeRoot, home, current);
+			if (found.length === 0) continue;
+			seq++;
+			for (const path of found) touched.set(path, seq);
 		}
 	}
 
-	return [...paths].sort();
+	return touched;
+}
+
+const STACK_REPO_SPEC = /^([^:\s/]+):([^/\s]+\/[^/\s]+)$/;
+const PR_URL_BASE = /^(https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+)\/pull\/\d+(?:\/.*)?$/;
+
+function buildStackUrl(number: number, repository: string | undefined, prUrls: readonly (string | undefined)[]): string | undefined {
+	const repoMatch = typeof repository === "string" ? STACK_REPO_SPEC.exec(repository.trim()) : null;
+	if (repoMatch) {
+		const url = `https://${repoMatch[1]}/${repoMatch[2]}/stack/${number}`;
+		if (SAFE_URL.test(url)) return url;
+	}
+	for (const prUrl of prUrls) {
+		const match = typeof prUrl === "string" ? PR_URL_BASE.exec(prUrl) : null;
+		if (!match) continue;
+		const url = `${match[1]}/stack/${number}`;
+		if (SAFE_URL.test(url)) return url;
+	}
+	return undefined;
+}
+
+/** Reads gh-stack's local state file (`<commonDir>/gh-stack`, schema v1); empty when absent or malformed. */
+export async function readGhStackState(commonDir: string): Promise<LocalStack[]> {
+	try {
+		const raw = JSON.parse(await readFile(join(commonDir, "gh-stack"), "utf8")) as {
+			schemaVersion?: unknown;
+			repository?: unknown;
+			stacks?: unknown;
+		};
+		if (!raw || typeof raw !== "object" || raw.schemaVersion !== 1 || !Array.isArray(raw.stacks)) return [];
+		const repository = typeof raw.repository === "string" ? raw.repository : undefined;
+		const stacks: LocalStack[] = [];
+		for (const entry of raw.stacks) {
+			if (!entry || typeof entry !== "object") continue;
+			const candidate = entry as {
+				id?: unknown;
+				number?: unknown;
+				trunk?: { branch?: unknown };
+				branches?: unknown;
+			};
+			if (!Array.isArray(candidate.branches) || candidate.branches.length === 0) continue;
+			const trunk = typeof candidate.trunk?.branch === "string" ? candidate.trunk.branch : "";
+			const branches: LocalStackBranch[] = [];
+			for (const rawBranch of candidate.branches) {
+				if (!rawBranch || typeof rawBranch !== "object") continue;
+				const b = rawBranch as {
+					branch?: unknown;
+					pullRequest?: { number?: unknown; url?: unknown; merged?: unknown };
+				};
+				if (typeof b.branch !== "string" || b.branch.length === 0) continue;
+				const parsed: LocalStackBranch = { branch: b.branch };
+				if (b.pullRequest && typeof b.pullRequest === "object") {
+					if (isFiniteNumber(b.pullRequest.number) && b.pullRequest.number > 0) {
+						parsed.prNumber = b.pullRequest.number;
+					}
+					if (typeof b.pullRequest.url === "string" && SAFE_URL.test(b.pullRequest.url)) {
+						parsed.prUrl = b.pullRequest.url;
+					}
+					if (typeof b.pullRequest.merged === "boolean") parsed.merged = b.pullRequest.merged;
+				}
+				branches.push(parsed);
+			}
+			if (branches.length === 0) continue;
+			const number = isFiniteNumber(candidate.number) && candidate.number > 0 ? candidate.number : undefined;
+			const id = typeof candidate.id === "string" && candidate.id.length > 0 ? candidate.id : undefined;
+			const key = number !== undefined ? `#${number}` : (id ?? `local:${trunk}:${branches.map((b) => b.branch).join("/")}`);
+			const url = number !== undefined ? buildStackUrl(number, repository, branches.map((b) => b.prUrl)) : undefined;
+			const stack: LocalStack = { key, trunk, branches };
+			if (number !== undefined) stack.number = number;
+			if (url !== undefined) stack.url = url;
+			stacks.push(stack);
+		}
+		return stacks;
+	} catch {
+		return [];
+	}
+}
+
+function findStackForBranch(stacks: readonly LocalStack[], branch: string): LocalStack | undefined {
+	return stacks.find((stack) => stack.branches.some((layer) => layer.branch === branch));
+}
+
+function mergeChecks(a: PullRequestChecks | undefined, b: PullRequestChecks | undefined): PullRequestChecks | undefined {
+	if (a === "failure" || b === "failure") return "failure";
+	if (a === "pending" || b === "pending") return "pending";
+	if (a === "success" || b === "success") return "success";
+	return undefined;
+}
+
+async function readMainCheckoutMetadata(path: string): Promise<WorktreeMetadata | undefined> {
+	try {
+		const gitDir = resolve(path, ".git");
+		if (!(await stat(gitDir)).isDirectory()) return undefined;
+		const head = (await readFile(join(gitDir, "HEAD"), "utf8")).trim();
+		const branch = head.startsWith("ref: refs/heads/") ? head.slice("ref: refs/heads/".length) : head.slice(0, 8);
+		if (!branch) return undefined;
+		return {
+			path,
+			repo: basename(path),
+			branch,
+			commonDir: gitDir.replaceAll("\\", "/"),
+		};
+	} catch {
+		return undefined;
+	}
 }
 
 export async function readWorktreeMetadata(path: string): Promise<WorktreeMetadata | undefined> {
@@ -483,9 +646,9 @@ export async function readRemoteBranch(commonDir: string, branch: string): Promi
 	return undefined;
 }
 
-// gh subcommands that change a PR or (re)start its CI, and git push with any -C/-c options before it.
+// gh subcommands that change a PR, stack, or (re)start CI, and git push with any -C/-c options before it.
 const PR_ACTION =
-	/\bgh\s+(?:run\s+(?:rerun|cancel)|workflow\s+run|pr\s+(?:create|merge|ready|close|reopen))\b|\bgit\s+(?:-[Cc]\s+\S+\s+)*push\b/;
+	/\bgh\s+(?:run\s+(?:rerun|cancel)|workflow\s+run|pr\s+(?:create|merge|ready|close|reopen)|stack\s+(?:submit|push|sync|merge|link|unstack|rebase|add|init|checkout))\b|\bgit\s+(?:-[Cc]\s+\S+\s+)*push\b/;
 
 /** Whether a finished tool call changed a PR or its CI, making a prompt re-check worth one lookup. */
 export function isPullRequestAction(toolName: string, input: unknown): boolean {
@@ -521,7 +684,14 @@ function branchKey(branch: string, remoteHead: string | undefined): string {
 }
 
 function pollKey(worktree: CachedWorktree): string {
-	return branchKey(worktree.branch, worktree.remoteHead);
+	if (!worktree.localStack) return branchKey(worktree.branch, worktree.remoteHead);
+	const parts = worktree.localStack.branches
+		.filter((layer) => !layer.merged)
+		.map((layer) => {
+			const head = layer.branch === worktree.branch ? worktree.remoteHead : worktree.stackRemoteHeads?.[layer.branch];
+			return `${layer.branch}=${head ?? ""}`;
+		});
+	return `stack\n${worktree.localStack.key}\n${worktree.branch}\n${parts.join("\n")}`;
 }
 
 function isPublished(worktree: Pick<CachedWorktree, "branch" | "upstream">, remoteHead: string | undefined): boolean {
@@ -529,7 +699,9 @@ function isPublished(worktree: Pick<CachedWorktree, "branch" | "upstream">, remo
 }
 
 function pollInterval(worktree: CachedWorktree, idle: boolean, now: number, streamed: boolean): number {
-	if (worktree.pr !== undefined && worktree.prChecks === "pending") {
+	const hasPending =
+		worktree.stack?.checks === "pending" || (worktree.pr !== undefined && worktree.prChecks === "pending");
+	if (hasPending) {
 		// Age counts from the first sighting of this head's running checks, shared host-wide.
 		const running = now - (worktree.pendingSince ?? now);
 		const interval =
@@ -540,13 +712,15 @@ function pollInterval(worktree: CachedWorktree, idle: boolean, now: number, stre
 					: PR_PENDING_MAX_INTERVAL_MS;
 		return streamed ? Math.max(interval, PR_STREAMED_PENDING_INTERVAL_MS) : interval;
 	}
-	if (streamed && worktree.pr !== undefined) return PR_STREAMED_SETTLED_INTERVAL_MS;
+	const hasTrackedPr = worktree.pr !== undefined || (worktree.stackPrUrls?.length ?? 0) > 0;
+	if (streamed && hasTrackedPr) return PR_STREAMED_SETTLED_INTERVAL_MS;
 	if (idle) return PR_IDLE_INTERVAL_MS;
 	if (!worktree.published) return PR_UNPUBLISHED_INTERVAL_MS;
-	return worktree.pr === undefined ? PR_ABSENT_INTERVAL_MS : PR_SETTLED_INTERVAL_MS;
+	return !hasTrackedPr ? PR_ABSENT_INTERVAL_MS : PR_SETTLED_INTERVAL_MS;
 }
 
 function isTerminal(worktree: SessionWorktree): boolean {
+	if (worktree.stack) return worktree.stack.activeCount === 0;
 	const state = worktree.prState?.toUpperCase();
 	return state === "MERGED" || state === "CLOSED";
 }
@@ -565,7 +739,22 @@ function toDisplay(worktree: CachedWorktree): SessionWorktree {
 	if (worktree.prState !== undefined) display.prState = worktree.prState;
 	if (worktree.prUrl !== undefined) display.prUrl = worktree.prUrl;
 	if (worktree.prChecks !== undefined) display.prChecks = worktree.prChecks;
+	if (worktree.stack !== undefined) display.stack = { ...worktree.stack };
 	return display;
+}
+
+function sameStack(a: SessionStack | undefined, b: SessionStack | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		a.key === b.key &&
+		a.number === b.number &&
+		a.url === b.url &&
+		a.activeCount === b.activeCount &&
+		a.totalCount === b.totalCount &&
+		a.position === b.position &&
+		a.checks === b.checks
+	);
 }
 
 function sameDisplay(a: CachedWorktree | undefined, b: CachedWorktree): boolean {
@@ -581,7 +770,8 @@ function sameDisplay(a: CachedWorktree | undefined, b: CachedWorktree): boolean 
 			a.pr === b.pr &&
 			a.prState === b.prState &&
 			a.prUrl === b.prUrl &&
-			a.prChecks === b.prChecks,
+			a.prChecks === b.prChecks &&
+			sameStack(a.stack, b.stack),
 	);
 }
 
@@ -761,9 +951,115 @@ function withPullRequest(worktree: CachedWorktree, entry: SharedBranch): CachedW
 	};
 }
 
+function applyStackFromShared(
+	worktree: CachedWorktree,
+	sharedBranches?: ReadonlyMap<string, SharedBranch>,
+): CachedWorktree {
+	const localStack = worktree.localStack;
+	if (!localStack) {
+		if (worktree.stack === undefined && worktree.stackPrUrls === undefined) return worktree;
+		return { ...worktree, stack: undefined, stackPrUrls: undefined };
+	}
+
+	let activeCount = 0;
+	let checks: PullRequestChecks | undefined;
+	let stackPendingSince: number | undefined;
+	const openPrUrls: string[] = [];
+	const fallbackPrUrls: string[] = [];
+	let position: number | undefined;
+
+	localStack.branches.forEach((layer, index) => {
+		if (layer.branch === worktree.branch) {
+			position = index + 1;
+			const entry = sharedBranches?.get(layer.branch);
+			const candidates = entry?.candidates ?? worktree.candidates;
+			if (candidates !== undefined) {
+				const selected = selectPullRequest(candidates, worktree);
+				if (selected) {
+					const state = selected.state.toUpperCase();
+					if (state === "MERGED" || state === "CLOSED") return;
+					activeCount++;
+					if (selected.url) openPrUrls.push(selected.url);
+					checks = mergeChecks(checks, selected.checks);
+					if (selected.checks === "pending") {
+						const since = entry?.pendingSince ?? worktree.pendingSince;
+						if (since !== undefined) {
+							stackPendingSince = stackPendingSince === undefined ? since : Math.min(stackPendingSince, since);
+						}
+					}
+					return;
+				}
+				activeCount++;
+				return;
+			}
+			if (layer.merged === true) return;
+			activeCount++;
+			if (layer.prUrl) fallbackPrUrls.push(layer.prUrl);
+			return;
+		}
+
+		const entry = sharedBranches?.get(layer.branch);
+		if (entry !== undefined) {
+			const open = entry.candidates.find((candidate) => candidate.state === "OPEN");
+			if (open) {
+				activeCount++;
+				if (open.url) openPrUrls.push(open.url);
+				checks = mergeChecks(checks, open.checks);
+				if (open.checks === "pending" && entry.pendingSince !== undefined) {
+					stackPendingSince =
+						stackPendingSince === undefined ? entry.pendingSince : Math.min(stackPendingSince, entry.pendingSince);
+				}
+				return;
+			}
+			const newest = entry.candidates[0];
+			if (newest && (newest.state === "MERGED" || newest.state === "CLOSED")) return;
+			if (layer.merged === true) return;
+			activeCount++;
+			return;
+		}
+
+		if (layer.merged === true) return;
+		activeCount++;
+		if (layer.prUrl) fallbackPrUrls.push(layer.prUrl);
+	});
+
+	const url =
+		localStack.url ??
+		(localStack.number !== undefined
+			? buildStackUrl(localStack.number, undefined, [...openPrUrls, ...fallbackPrUrls])
+			: undefined);
+	const stack: SessionStack = {
+		key: localStack.key,
+		activeCount,
+		totalCount: localStack.branches.length,
+	};
+	if (localStack.number !== undefined) stack.number = localStack.number;
+	if (url !== undefined) stack.url = url;
+	if (position !== undefined) stack.position = position;
+	if (checks !== undefined) stack.checks = checks;
+
+	const published =
+		worktree.published ||
+		Object.keys(worktree.stackRemoteHeads ?? {}).length > 0 ||
+		openPrUrls.length > 0 ||
+		fallbackPrUrls.length > 0;
+
+	return {
+		...worktree,
+		stack,
+		stackPrUrls: openPrUrls.length > 0 ? openPrUrls : undefined,
+		published,
+		pendingSince: checks === "pending" ? (stackPendingSince ?? worktree.pendingSince) : worktree.pendingSince,
+	};
+}
+
 export class SessionWorktreeTracker {
 	private readonly trackedPaths = new Set<string>();
 	private currentWorktree?: Promise<CurrentWorktree | undefined>;
+	private cwdCheckout?: CurrentWorktree;
+	private cleared = false;
+	private touchSeq = 0;
+	private readonly touchedOrder = new Map<string, number>();
 	private readonly cache = new Map<string, CachedWorktree>();
 	private readonly inFlight = new Map<string, Promise<void>>();
 	private readonly prInFlight = new Map<string, Promise<void>>();
@@ -802,36 +1098,68 @@ export class SessionWorktreeTracker {
 	getWorktrees(): SessionWorktree[] {
 		return [...this.cache.values()]
 			.filter((worktree) => !isTerminal(worktree))
-			.map(toDisplay)
-			.sort((a, b) => a.path.localeCompare(b.path));
+			.sort(
+				(a, b) =>
+					(b.touchedOrder ?? this.touchedOrder.get(b.path) ?? 0) -
+						(a.touchedOrder ?? this.touchedOrder.get(a.path) ?? 0) || a.path.localeCompare(b.path),
+			)
+			.map(toDisplay);
 	}
 
 	async seedFromEntries(entries: readonly unknown[], cwd: string, options: { cleared?: boolean } = {}): Promise<void> {
+		this.cleared = Boolean(options.cleared);
 		// Keep the cwd eligible for explicit touches even when clear suppresses its automatic inclusion.
 		const detection = this.detectCurrentWorktree(cwd).catch(() => undefined);
 		this.currentWorktree = options.cleared ? detection : undefined;
 		const current = await detection;
 		if (this.disposed) return;
-		if (current && !options.cleared) this.trackedPaths.add(current.path);
-		const paths = extractWorktreePathsFromEntries(
-			entries, this.host.worktreeRoot, this.host.home, options.cleared ? current : undefined,
+		this.cwdCheckout = current;
+		const touched = extractWorktreeTouchOrderFromEntries(
+			entries,
+			this.host.worktreeRoot,
+			this.host.home,
+			options.cleared ? current : undefined,
 		);
-		for (const path of paths) this.trackedPaths.add(path);
+		for (const [path, order] of touched) {
+			this.trackedPaths.add(path);
+			this.touchedOrder.set(path, order);
+			if (order > this.touchSeq) this.touchSeq = order;
+		}
+		if (current && !options.cleared) {
+			if (current.isLinked || (await this.isMainCheckoutInStack(current))) {
+				this.trackedPaths.add(current.path);
+				if (!this.touchedOrder.has(current.path)) {
+					this.touchedOrder.set(current.path, ++this.touchSeq);
+				}
+			}
+		}
 		await this.refresh();
 	}
 
 	async observeToolInput(toolName: string, input: unknown): Promise<void> {
 		this.lastActivityAt = this.now();
-		const current = await this.currentWorktree;
+		const current = (await this.currentWorktree) ?? this.cwdCheckout;
 		if (this.disposed) return;
 		const added: string[] = [];
 		const paths = extractWorktreePathsFromToolCall(toolName, input, this.host.worktreeRoot, this.host.home, current);
+		if (paths.length === 0) return;
+		const beforeOrder = this.getWorktrees().map((worktree) => worktree.path);
+		const seq = ++this.touchSeq;
 		for (const path of paths) {
+			this.touchedOrder.set(path, seq);
+			const cached = this.cache.get(path);
+			if (cached) cached.touchedOrder = seq;
 			if (this.trackedPaths.has(path)) continue;
 			this.trackedPaths.add(path);
 			added.push(path);
 		}
-		if (added.length === 0) return;
+		if (added.length === 0) {
+			const afterOrder = this.getWorktrees().map((worktree) => worktree.path);
+			if (beforeOrder.length === afterOrder.length && beforeOrder.some((path, index) => path !== afterOrder[index])) {
+				this.host.onChange?.();
+			}
+			return;
+		}
 		await Promise.all(added.map((path) => this.refreshPath(path)));
 		await this.pollPullRequests();
 	}
@@ -855,17 +1183,35 @@ export class SessionWorktreeTracker {
 		);
 		if (this.disposed || result.code !== 0) return;
 		const [topLevel, gitDir] = result.stdout.trim().split(/\r?\n/);
-		if (!topLevel || !gitDir?.replaceAll("\\", "/").includes("/.git/worktrees/")) return;
+		if (!topLevel || !gitDir) return;
+		const normalizedGitDir = gitDir.replaceAll("\\", "/");
+		const isLinked = normalizedGitDir.includes("/.git/worktrees/");
 		const path = resolve(topLevel);
 		const spellings = worktreeRootNeedles(path, this.host.home)
 			.map((needle) => needle.slice(0, -1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 		const pattern = new RegExp("(?:^|[\\s'\"=;|&()<>])(?:" + spellings.join("|") + ")(?=$|[/\\s'\";|&()<>])");
-		return { path, cwd, pattern };
+		return { path, cwd, pattern, isLinked, commonDir: isLinked ? undefined : normalizedGitDir };
+	}
+
+	private async isMainCheckoutInStack(checkout: CurrentWorktree): Promise<boolean> {
+		if (checkout.isLinked) return false;
+		const metadata = await readMainCheckoutMetadata(checkout.path);
+		if (!metadata) return false;
+		const stacks = await readGhStackState(metadata.commonDir);
+		return findStackForBranch(stacks, metadata.branch) !== undefined;
 	}
 
 	/** Re-reads local git state for every tracked worktree, then looks up whatever PRs are due. */
 	async refresh(): Promise<void> {
 		this.lastActivityAt = this.now();
+		if (!this.cleared && this.cwdCheckout && !this.cwdCheckout.isLinked && !this.trackedPaths.has(this.cwdCheckout.path)) {
+			if (await this.isMainCheckoutInStack(this.cwdCheckout)) {
+				this.trackedPaths.add(this.cwdCheckout.path);
+				if (!this.touchedOrder.has(this.cwdCheckout.path)) {
+					this.touchedOrder.set(this.cwdCheckout.path, ++this.touchSeq);
+				}
+			}
+		}
 		await Promise.all(
 			[...this.trackedPaths].map(async (path) => {
 				const existing = this.inFlight.get(path);
@@ -898,7 +1244,7 @@ export class SessionWorktreeTracker {
 		const at = this.now() + PR_EVENT_SETTLE_MS;
 		let matched = false;
 		for (const worktree of this.cache.values()) {
-			if (worktree.prUrl !== url) continue;
+			if (worktree.prUrl !== url && !worktree.stackPrUrls?.includes(url)) continue;
 			this.eventAt.set(worktree.path, at);
 			matched = true;
 		}
@@ -919,12 +1265,18 @@ export class SessionWorktreeTracker {
 		if (!dormant) {
 			for (const worktree of [...this.cache.values()].sort((a, b) => a.path.localeCompare(b.path))) {
 				if (worktree.prState === "OPEN" && worktree.prUrl) urls.add(worktree.prUrl);
+				if (worktree.stackPrUrls) {
+					for (const url of worktree.stackPrUrls) urls.add(url);
+				}
 			}
 		}
 		this.events.watch([...urls]);
 	}
 
 	private isStreamed(worktree: CachedWorktree): boolean {
+		if (worktree.stackPrUrls && worktree.stackPrUrls.length > 0) {
+			return worktree.stackPrUrls.every((url) => this.events?.isLive(url) === true);
+		}
 		return worktree.prUrl !== undefined && worktree.prState === "OPEN" && this.events?.isLive(worktree.prUrl) === true;
 	}
 
@@ -938,6 +1290,7 @@ export class SessionWorktreeTracker {
 		this.eventAt.clear();
 		this.abortController.abort();
 		this.trackedPaths.clear();
+		this.touchedOrder.clear();
 		this.cache.clear();
 	}
 
@@ -1003,9 +1356,31 @@ export class SessionWorktreeTracker {
 		await Promise.all(
 			this.worktreesOf(commonDir).map(async (worktree) => {
 				const remoteHead = await readRemoteBranch(commonDir, worktree.branch);
+				let stackRemoteHeads: Record<string, string> | undefined;
+				if (worktree.localStack) {
+					const entries = await Promise.all(
+						worktree.localStack.branches
+							.filter((layer) => !layer.merged && layer.branch !== worktree.branch)
+							.map(async (layer) => [layer.branch, await readRemoteBranch(commonDir, layer.branch)] as const),
+					);
+					const populated = entries.filter((entry): entry is readonly [string, string] => entry[1] !== undefined);
+					if (populated.length > 0) stackRemoteHeads = Object.fromEntries(populated);
+				}
 				const current = this.cache.get(worktree.path);
-				if (!current || current.branch !== worktree.branch || current.remoteHead === remoteHead) return;
-				this.cache.set(worktree.path, { ...current, remoteHead, published: isPublished(current, remoteHead) });
+				if (!current || current.branch !== worktree.branch) return;
+				const prevStackHeads = current.stackRemoteHeads;
+				const stackHeadsChanged =
+					JSON.stringify(prevStackHeads ?? null) !== JSON.stringify(stackRemoteHeads ?? null);
+				if (current.remoteHead === remoteHead && !stackHeadsChanged) return;
+				this.cache.set(worktree.path, {
+					...current,
+					remoteHead,
+					stackRemoteHeads,
+					published:
+						isPublished(current, remoteHead) ||
+						Object.keys(stackRemoteHeads ?? {}).length > 0 ||
+						(current.stackPrUrls?.length ?? 0) > 0,
+				});
 			}),
 		);
 	}
@@ -1017,6 +1392,35 @@ export class SessionWorktreeTracker {
 		}
 		let changed = false;
 		for (const worktree of this.worktreesOf(commonDir)) {
+			if (worktree.localStack) {
+				const activeLayers = worktree.localStack.branches.filter((layer) => !layer.merged);
+				let allMatch = activeLayers.length > 0;
+				let minFetchedAt = Number.POSITIVE_INFINITY;
+				let maxFetchedAt = 0;
+				for (const layer of activeLayers) {
+					const entry = shared.branches.get(layer.branch);
+					const head =
+						layer.branch === worktree.branch ? worktree.remoteHead : worktree.stackRemoteHeads?.[layer.branch];
+					if (!entry || entry.key !== branchKey(layer.branch, head)) {
+						allMatch = false;
+						continue;
+					}
+					if (entry.fetchedAt < minFetchedAt) minFetchedAt = entry.fetchedAt;
+					if (entry.fetchedAt > maxFetchedAt) maxFetchedAt = entry.fetchedAt;
+				}
+				let next = worktree;
+				const selfEntry = shared.branches.get(worktree.branch);
+				if (selfEntry && selfEntry.key === branchKey(worktree.branch, worktree.remoteHead) && selfEntry.fetchedAt > worktree.prCheckedAt) {
+					next = withPullRequest(next, selfEntry);
+				}
+				next = applyStackFromShared(next, shared.branches);
+				if (allMatch && (maxFetchedAt > worktree.prCheckedAt || worktree.prCheckedKey !== pollKey(worktree))) {
+					next = { ...next, prCheckedAt: minFetchedAt, prCheckedKey: pollKey(worktree) };
+				}
+				if (!sameDisplay(worktree, next)) changed = true;
+				if (next !== worktree) this.cache.set(worktree.path, next);
+				continue;
+			}
 			const entry = shared.branches.get(worktree.branch);
 			if (!entry || entry.fetchedAt <= worktree.prCheckedAt || entry.key !== pollKey(worktree)) continue;
 			const next = withPullRequest(worktree, entry);
@@ -1034,8 +1438,22 @@ export class SessionWorktreeTracker {
 		const included = this.worktreesOf(commonDir).filter((worktree) => !isTerminal(worktree) || this.isDue(worktree, now));
 		const first = included[0];
 		if (!first) return;
-		const own = [...new Set(included.map((worktree) => worktree.branch))];
-		const keys = new Map(included.map((worktree) => [worktree.branch, pollKey(worktree)]));
+		const ownSet = new Set<string>();
+		const keys = new Map<string, string>();
+		for (const worktree of included) {
+			ownSet.add(worktree.branch);
+			keys.set(worktree.branch, branchKey(worktree.branch, worktree.remoteHead));
+			if (worktree.localStack) {
+				for (const layer of worktree.localStack.branches) {
+					if (layer.merged || ownSet.has(layer.branch)) continue;
+					ownSet.add(layer.branch);
+					const head =
+						layer.branch === worktree.branch ? worktree.remoteHead : worktree.stackRemoteHeads?.[layer.branch];
+					keys.set(layer.branch, branchKey(layer.branch, head));
+				}
+			}
+		}
+		const own = [...ownSet];
 		// Other sessions' branches in this repository ride along, so a host full of sessions on separate
 		// worktrees still costs one lookup per interval for the repository, not one per session.
 		const others = [...shared.branches]
@@ -1091,11 +1509,12 @@ export class SessionWorktreeTracker {
 		const answered = new Map(shared.branches);
 		branches.forEach((branch, index) => {
 			const local = included.find((worktree) => worktree.branch === branch);
+			const isOwn = ownSet.has(branch);
 			const previous = shared.branches.get(branch);
 			const list = candidates[index] ?? [];
 			const entry: SharedBranch = { fetchedAt: now, key: keys.get(branch) ?? "", candidates: list };
-			// Only the session that tracks a branch keeps it in the host-wide batch.
-			const trackedAt = local ? now : previous?.trackedAt;
+			// Only the session that tracks a branch (directly or via a stack) keeps it in the host-wide batch.
+			const trackedAt = isOwn ? now : previous?.trackedAt;
 			if (trackedAt !== undefined) entry.trackedAt = trackedAt;
 			const open = list.find((candidate) => candidate.state === "OPEN");
 			if (open?.checks === "pending") {
@@ -1117,7 +1536,14 @@ export class SessionWorktreeTracker {
 			const current = this.cache.get(requested.path);
 			// A branch switch mid-lookup already reset this entry; the answer is for the old branch.
 			if (!current || current.branch !== requested.branch) continue;
-			const next = withPullRequest(current, answered.get(requested.branch) as SharedBranch);
+			let next = withPullRequest(current, answered.get(requested.branch) as SharedBranch);
+			if (current.localStack) {
+				next = {
+					...applyStackFromShared(next, answered),
+					prCheckedAt: now,
+					prCheckedKey: pollKey(current),
+				};
+			}
 			if (!sameDisplay(current, next)) changed = true;
 			this.cache.set(requested.path, next);
 		}
@@ -1136,7 +1562,12 @@ export class SessionWorktreeTracker {
 	}
 
 	private async refreshPathUncached(path: string): Promise<void> {
-		const metadata = await readWorktreeMetadata(path);
+		let metadata = await readWorktreeMetadata(path);
+		let isMainCheckout = false;
+		if (!metadata && this.cwdCheckout && !this.cwdCheckout.isLinked && this.cwdCheckout.path === path) {
+			metadata = await readMainCheckoutMetadata(path);
+			isMainCheckout = metadata !== undefined;
+		}
 		if (this.disposed) return;
 		if (!metadata) {
 			const changed = this.cache.delete(path);
@@ -1146,20 +1577,41 @@ export class SessionWorktreeTracker {
 			return;
 		}
 
-		const status = await readGitStatus(
-			(command, args, options) => this.host.exec(command, args, options),
-			path,
-			this.abortController.signal,
-		);
+		const [status, stacks] = await Promise.all([
+			readGitStatus(
+				(command, args, options) => this.host.exec(command, args, options),
+				path,
+				this.abortController.signal,
+			),
+			readGhStackState(metadata.commonDir),
+		]);
 		const branch = status?.branch ?? metadata.branch;
+		const localStack = findStackForBranch(stacks, branch);
+		if (isMainCheckout && !localStack) {
+			const changed = this.cache.delete(path);
+			this.trackedPaths.delete(path);
+			this.eventAt.delete(path);
+			if (changed) this.host.onChange?.();
+			return;
+		}
 		const remoteHead = await readRemoteBranch(metadata.commonDir, branch);
+		let stackRemoteHeads: Record<string, string> | undefined;
+		if (localStack) {
+			const entries = await Promise.all(
+				localStack.branches
+					.filter((layer) => !layer.merged && layer.branch !== branch)
+					.map(async (layer) => [layer.branch, await readRemoteBranch(metadata.commonDir, layer.branch)] as const),
+			);
+			const populated = entries.filter((entry): entry is readonly [string, string] => entry[1] !== undefined);
+			if (populated.length > 0) stackRemoteHeads = Object.fromEntries(populated);
+		}
 		if (this.disposed) return;
 		// Read after the awaits: a PR lookup may have landed while git was running.
 		const previous = this.cache.get(path);
 		const branchChanged = previous !== undefined && previous.branch !== branch;
 		const kept = branchChanged ? undefined : previous;
 		const upstream = status ? status.upstream : kept?.upstream;
-		const next: CachedWorktree = {
+		let next: CachedWorktree = {
 			...metadata,
 			branch,
 			dirty: status?.dirty ?? kept?.dirty ?? false,
@@ -1177,6 +1629,11 @@ export class SessionWorktreeTracker {
 			prCheckedKey: kept?.prCheckedKey,
 			pendingSince: kept?.pendingSince,
 			pendingRef: kept?.pendingRef,
+			localStack,
+			stackRemoteHeads,
+			stack: kept?.stack,
+			stackPrUrls: kept?.stackPrUrls,
+			touchedOrder: this.touchedOrder.get(path) ?? previous?.touchedOrder,
 		};
 		// A local commit can turn a reused branch's merged PR into a stranger's; re-select from the
 		// answer already held rather than waiting for a push to make the branch due.
@@ -1187,6 +1644,14 @@ export class SessionWorktreeTracker {
 			next.prState = reselected.prState;
 			next.prUrl = reselected.prUrl;
 			next.prChecks = reselected.prChecks;
+		}
+		if (localStack) {
+			const shared = await this.store.readRepository(metadata.commonDir);
+			if (this.disposed) return;
+			next = applyStackFromShared(next, shared.branches);
+		} else {
+			next.stack = undefined;
+			next.stackPrUrls = undefined;
 		}
 		this.cache.set(path, next);
 		if (!sameDisplay(previous, next)) this.host.onChange?.();

@@ -556,7 +556,7 @@ test("the default theme is byte-identical to the pre-theme palette", () => {
 	assert.ok(line.includes("\x1b[38;2;0;175;80m40k\x1b[0m"));
 });
 
-test("a crowded row groups mixed PRs and branches by repo, then expands at the exact full width", () => {
+test("a crowded row stays flat with | separators, prioritizes urgent PRs, and expands at the exact full width", () => {
 	const settings = { ...defaultSettings("/home/test"), repoAliases: { infrastructure: "infra" } };
 	const base = GATED_DATA.worktrees[0];
 	const data: StatuslineData = {
@@ -571,50 +571,167 @@ test("a crowded row groups mixed PRs and branches by repo, then expands at the e
 	};
 	const row = (width: number) => stripAnsi(renderStatusline(data, width, settings)[1]);
 	const full = row(500);
-	const compact = "⑂ infra: #719*⇡2✓ ansibleforms-ara*⇡1⇣13 #720● | mre: #33699✗ users/界";
+	const compactWithSync =
+		"⑂ mre:#33699 ✗ | infra:#720 ● | infra:#719* ⇡2 ✓ | infra:ansibleforms-ara* ⇡1⇣13 | mre:users/界";
+	const compactNoSync = "⑂ mre:#33699 ✗ | infra:#720 ● | infra:#719* ✓ | infra:ansibleforms-ara* | mre:users/界";
 	assert.match(full, /infra:feature\/deploy-images-digests\* ⇡2 #719 ✓/);
-	assert.equal(row(visibleWidth(full) - 1), compact);
-	assert.equal(row(visibleWidth(compact)), compact);
+	assert.equal(row(visibleWidth(full) - 1), compactWithSync);
+	assert.equal(row(visibleWidth(compactWithSync)), compactWithSync);
+	assert.equal(row(visibleWidth(compactWithSync) - 1), compactNoSync);
+	assert.equal(row(visibleWidth(compactNoSync)), compactNoSync);
 	assert.equal(row(visibleWidth(full)), full);
-	assert.equal(row(visibleWidth(compact) - 1), "⑂ infra: #719*⇡2✓ ansibleforms-ara*⇡1⇣13 #720● | mre: #33699✗ +1 more");
+	assert.equal(
+		row(visibleWidth(compactNoSync) - 1),
+		"⑂ mre:#33699 ✗ | infra:#720 ● | infra:#719* ✓ | infra:ansibleforms-ara* | +1 branch",
+	);
+	assert.equal(
+		row(visibleWidth("⑂ mre:#33699 ✗ | infra:#720 ● | infra:#719* ✓ | +2 branches")),
+		"⑂ mre:#33699 ✗ | infra:#720 ● | infra:#719* ✓ | +2 branches",
+	);
 });
 
 test("same-named repositories get distinct headings even without hyperlinks", () => {
 	const checkout = (parent: string, pr = 42) => ({
-		...GATED_DATA.worktrees[0], repo: "api", commonDir: "/src/" + parent + "/api/.git",
-		branch: "feature/a-long-branch-name-for-compact-mode", pr,
+		...GATED_DATA.worktrees[0],
+		repo: "api",
+		commonDir: "/src/" + parent + "/api/.git",
+		branch: "feature/a-long-branch-name-for-compact-mode",
+		pr,
 	});
 	const data = { ...GATED_DATA, worktrees: [checkout("one"), checkout("two"), checkout("one", 43)] };
 	const row = (width: number) => stripAnsi(renderStatusline(data, width)[1]);
-	assert.equal(row(60), "⑂ one/api: #42 #43 | two/api: #42");
+	assert.equal(row(60), "⑂ one/api:#42 | two/api:#42 | one/api:#43");
 	assert.match(row(300), /one\/api:feature.*two\/api:feature/);
 	data.worktrees = [checkout("one/src"), checkout("two/src")];
 	const settings = { ...defaultSettings("/home/test"), repoAliases: { api: "svc" } };
-	assert.equal(stripAnsi(renderStatusline(data, 60, settings)[1]), "⑂ one/src/svc: #42 | two/src/svc: #42");
+	assert.equal(stripAnsi(renderStatusline(data, 60, settings)[1]), "⑂ one/src/svc:#42 | two/src/svc:#42");
 	data.worktrees.pop();
-	assert.equal(stripAnsi(renderStatusline(data, 20, settings)[1]), "⑂ svc: #42");
+	assert.equal(stripAnsi(renderStatusline(data, 20, settings)[1]), "⑂ svc:#42");
 });
 
-test("compact overflow counts whole worktrees and never clips a clickable PR", () => {
+test("compact overflow summarizes hidden items by state and never clips a clickable PR", () => {
 	const url = "https://github.com/example/r/pull/719";
 	const data: StatuslineData = {
 		...GATED_DATA,
 		hyperlinks: true,
 		worktrees: Array.from({ length: 13 }, (_, i) => ({
-			...GATED_DATA.worktrees[0], repo: "r", pr: 719 + i, prUrl: url.replace("719", String(719 + i)),
+			...GATED_DATA.worktrees[0],
+			repo: "r",
+			pr: 719 + i,
+			prUrl: url.replace("719", String(719 + i)),
 		})),
 	};
 	const row = (width: number) => renderStatusline(data, width)[1];
-	const linked = row(visibleWidth("⑂ r: #719 +12 more"));
+	const linked = row(visibleWidth("⑂ r:#719 | +12 PRs"));
 	assert.ok(linked.includes("\x1b]8;;" + url + "\x1b\\"));
 	assert.ok(linked.includes("#719\x1b[0m\x1b]8;;\x1b\\"));
-	assert.ok(stripAnsi(linked).endsWith(" +12 more"));
-	assert.equal(stripAnsi(row(17)), "⑂ +13 more");
+	assert.ok(stripAnsi(linked).endsWith(" | +12 PRs"));
+	assert.equal(stripAnsi(row(17)), "⑂ +13 PRs");
 	for (let width = 0; width <= 100; width++) {
 		const line = row(width);
 		assert.ok(visibleWidth(line) <= width);
 		assert.equal(line.split("\x1b]8;;").length - 1, (line.match(/#\d{3}/g) ?? []).length * 2);
 	}
+});
+
+test("crowded multi-PR sessions show failing and pending PRs first with typed overflow buckets", () => {
+	const base = GATED_DATA.worktrees[0];
+	const data: StatuslineData = {
+		...GATED_DATA,
+		worktrees: [
+			...Array.from({ length: 9 }, (_, i) => ({
+				...base,
+				repo: "infra",
+				branch: `feat/green-${i}`,
+				pr: 700 + i,
+				prState: "OPEN",
+				prChecks: "success" as const,
+			})),
+			{ ...base, repo: "rel", branch: "feat/broken", pr: 893, prState: "OPEN", prChecks: "failure" },
+			{ ...base, repo: "rel", branch: "feat/running", pr: 894, prState: "OPEN", prChecks: "pending" },
+			{ ...base, repo: "freeuse", branch: "freeuse-browser", pr: undefined, ahead: 1, behind: 11 },
+			{ ...base, repo: "freeuse", branch: "freeuse-mac", pr: undefined, ahead: 1, behind: 11 },
+		],
+	};
+	const line = stripAnsi(renderStatusline(data, 100)[1]);
+	assert.ok(line.startsWith("⑂ rel:#893 ✗ | rel:#894 ● | "));
+	assert.match(line, /\|\s\+\d+ ✓ · 2 branches$/);
+	assert.ok(visibleWidth(line) <= 100);
+});
+
+test("GitHub stacks render as one clickable item and collapse duplicate worktrees in the same stack", () => {
+	const stackUrl = "https://github.com/fezcodev/freeuse/stack/7";
+	const base = GATED_DATA.worktrees[0];
+	const data: StatuslineData = {
+		...GATED_DATA,
+		hyperlinks: true,
+		worktrees: [
+			{
+				...base,
+				path: "/wt/layer1",
+				commonDir: "/repos/freeuse/.git",
+				repo: "freeuse",
+				branch: "layer1",
+				dirty: false,
+				pr: 10,
+				prState: "OPEN",
+				prChecks: "success",
+				stack: { key: "#7", number: 7, url: stackUrl, activeCount: 3, totalCount: 3, position: 1, checks: "success" },
+			},
+			{
+				...base,
+				path: "/wt/layer2",
+				commonDir: "/repos/freeuse/.git",
+				repo: "freeuse",
+				branch: "layer2",
+				dirty: true,
+				pr: 11,
+				prState: "OPEN",
+				prChecks: "failure",
+				stack: { key: "#7", number: 7, url: stackUrl, activeCount: 3, totalCount: 3, position: 2, checks: "failure" },
+			},
+			{
+				...base,
+				path: "/wt/other",
+				commonDir: "/repos/mre/.git",
+				repo: "mre",
+				branch: "feature/catfood-backend-rehearsal",
+				pr: 33699,
+				prState: "OPEN",
+				prChecks: "success",
+			},
+		],
+	};
+
+	const full = renderStatusline(data, 160)[1];
+	assert.equal(
+		stripAnsi(renderStatusline({ ...data, hyperlinks: false }, 160)[1]),
+		"⑂ freeuse:stack #7* (3) ✗ | mre:feature/catfood-backend-rehearsal #33699 ✓",
+	);
+	assert.ok(full.includes(`\x1b]8;;${stackUrl}\x1b\\`));
+
+	const compact = renderStatusline(data, 50)[1];
+	assert.equal(
+		stripAnsi(renderStatusline({ ...data, hyperlinks: false }, 50)[1]),
+		"⑂ freeuse:stack #7* ✗ | mre:#33699 ✓",
+	);
+	assert.ok(compact.includes(`\x1b]8;;${stackUrl}\x1b\\`));
+
+	// Local unsubmitted stack keeps the branch name and its [position/total] tag.
+	const localData: StatuslineData = {
+		...GATED_DATA,
+		worktrees: [
+			{
+				...base,
+				repo: "freeuse",
+				branch: "feat/api-routes",
+				pr: undefined,
+				stack: { key: "local:main:auth/api-routes/ui", activeCount: 3, totalCount: 3, position: 2 },
+			},
+		],
+	};
+	assert.equal(stripAnsi(renderStatusline(localData, 120)[1]), "⑂ freeuse:feat/api-routes [2/3]");
+	assert.equal(stripAnsi(renderStatusline(localData, 28)[1]), "⑂ freeuse:api-routes [2/3]");
 });
 
 test("worktree repo names honour configured aliases", () => {

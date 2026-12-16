@@ -16,13 +16,15 @@ gpt-5.6-sol | pi-extensions:main* ⇡2⇣1 | 40k/1.0m |  97·54  80
 
 Colors come from a selectable [theme](#themes), with context warning thresholds. Every element can be turned off from [`/statusline`](#statusline).
 
-When the full worktree line won't fit, it groups entries by repository. If checkout names collide, the row adds enough parent directories to distinguish them (for example, `one/api` and `two/api`). Each worktree shows its clickable PR number or, if there's no PR, its branch without common prefixes such as `feature/` and `fix/`. Dirty, sync and CI markers stay with their entry:
+When the full worktree line won't fit, it stays flat with ` | ` separators and drops branch names in favor of clickable PR or GitHub Stack links (`repo:#PR ✓` or `repo:stack #N ✓`), prioritizing failing (`✗`) and running (`●`) checks, then other PRs/stacks, then plain branches — ordered by most recent touch within each tier. Plain branches strip common prefixes such as `feature/` and `fix/`. If checkout names collide, the row adds enough parent directories to distinguish them (for example, `one/api` and `two/api`).
 
 ```text
-⑂ infra: #719✓ ansibleforms-ara* | mre: #33699✗ | rel: ctl-defaults⇡2⇣13 #892●
+⑂ rel:#893 ✗ | infra:#720 ● | infra:#719* ⇡2 ✓ | mre:#33699 ✓ | freeuse:freeuse-browser
 ```
 
-If that's still too wide, `+N more` counts omitted worktrees. The full layout returns automatically when it fits.
+If that's still too wide, ahead/behind counts drop before hiding any entry; remaining overflow drops whole items from the right (never splitting an OSC 8 link) and summarizes what's hidden by state (for example `| +7 ✓ · 2 branches`). The full layout returns automatically when it fits.
+
+When a tracked worktree or the current checkout is on a branch tracked by [`gh stack`](https://github.com/github/gh-stack) (`.git/gh-stack`), all active layers share one PR lookup, collapse into a single `repo:stack #N` entry with rolled-up CI status (`✗` > `●` > `✓`), and stay visible until every layer merges. Local unsubmitted stacks keep the branch name with a `[position/total]` tag.
 
 ## `/statusline`
 
