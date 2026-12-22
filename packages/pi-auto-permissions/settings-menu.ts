@@ -257,7 +257,7 @@ export function buildSettingItems(
       ? [{
         id: RECENT_DENIALS_ID,
         label: "Recent denials",
-        description: "Recently denied or revised commands. Select one to allow it on retry.",
+        description: "Recently denied or revised commands. Select one to allow it on retry or mark it as wrong.",
         currentValue: denialCount === undefined ? "" : String(denialCount),
         submenu: submenus.recentDenials,
       }]
@@ -651,12 +651,16 @@ export interface DenialSummary {
   command: string;
   verdict: string;
   reason: string;
+  /** The user already marked this denial as a mistake. */
+  markedWrong: boolean;
 }
 
 export interface DenialsSubmenuHost {
   recentDenials(): DenialSummary[];
   /** Add the exact-command allow override and nudge the agent to retry. */
   allowRetry(denial: DenialSummary): void;
+  /** Record that this should have been approved. Feedback only: it authorizes nothing. */
+  markWrong(denial: DenialSummary): void;
   settingsTheme: SettingsListTheme;
   selectTheme: SelectListTheme;
   requestRender(): void;
@@ -671,17 +675,18 @@ export function denialItem(denial: DenialSummary): SelectItem {
   return {
     value: denial.id,
     label: command,
-    description: `${denial.gateLabel} · ${denial.verdict} · ${denial.reason}`,
+    description: `${denial.markedWrong ? "marked wrong · " : ""}${denial.gateLabel} · ${denial.verdict} · ${denial.reason}`,
   };
 }
 
 /**
- * Two-stage picker: choose a recent denial, then confirm "Allow on retry".
+ * Two-stage picker: choose a recent denial, then what to do about it.
  * The allow path reuses the existing override machinery — an exact-command
  * session override plus an agent nudge — no new authorization pathway.
+ * Marking one wrong only logs feedback, for tuning the policy later.
  */
 class DenialsSubmenu implements Component {
-  private readonly denials: DenialSummary[];
+  private denials: DenialSummary[];
   private list: SelectList;
   private selected?: DenialSummary;
 
@@ -720,6 +725,11 @@ class DenialsSubmenu implements Component {
           label: "Allow on retry",
           description: "Adds a session override for exactly this command and tells the agent it may retry.",
         },
+        ...(this.selected?.markedWrong ? [] : [{
+          value: "wrong",
+          label: "Mark as wrong",
+          description: "Logs that this should have been approved. It does not allow the command.",
+        }]),
         { value: "back", label: "Back" },
       ],
       10,
@@ -732,12 +742,16 @@ class DenialsSubmenu implements Component {
     };
     list.onCancel = back;
     list.onSelect = (item) => {
-      if (item.value !== "allow" || !this.selected) {
-        back();
+      if (item.value === "allow" && this.selected) {
+        this.host.allowRetry(this.selected);
+        this.done(undefined);
         return;
       }
-      this.host.allowRetry(this.selected);
-      this.done(undefined);
+      if (item.value === "wrong" && this.selected) {
+        this.host.markWrong(this.selected);
+        this.denials = this.host.recentDenials();
+      }
+      back();
     };
     return list;
   }
@@ -748,7 +762,7 @@ class DenialsSubmenu implements Component {
 
   render(width: number): string[] {
     const title = this.selected
-      ? `  Allow on retry?  ${truncateToWidth(this.selected.command, Math.max(1, width - 20))}`
+      ? `  Denied:  ${truncateToWidth(this.selected.command, Math.max(1, width - 12))}`
       : "  Recent denials";
     return [
       truncateToWidth(this.host.settingsTheme.hint(title), width),

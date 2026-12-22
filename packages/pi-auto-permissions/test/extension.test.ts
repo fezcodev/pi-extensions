@@ -913,6 +913,41 @@ test("17 · /auto-permissions refuses to open over an invalid config, opens over
 	});
 });
 
+test("18b · marking a denial wrong logs feedback and allows nothing", async () => {
+	let settingsPhase = false;
+	await withExtension(
+		{
+			rules: [GUARDED_RULE],
+			completeSimple: () => assistantResponse(verdictText("ask_user", "force push rewrites history")),
+			custom: async (factory, harness) => {
+				if (!settingsPhase) return answerOptionSelector(factory, harness);
+				const menu = buildMenuComponent(factory, () => {});
+				for (let row = 0; row < MENU_ROW.recentDenials; row += 1) menu.handleInput(KEY_DOWN);
+				menu.handleInput(KEY_ENTER);
+				menu.handleInput(KEY_ENTER);
+				menu.handleInput(KEY_DOWN);
+				menu.handleInput(KEY_ENTER);
+				assert.match(menu.render(200).join("\n"), /marked wrong · /u, "back on the list, marked");
+				menu.handleInput(KEY_ENTER);
+				assert.ok(!menu.render(200).join("\n").includes("Mark as wrong"), "offered once");
+				return undefined;
+			},
+		},
+		async (harness) => {
+			await harness.sessionStart();
+			harness.answers.push("Block");
+			await harness.toolCall("git push --force origin main", "call-1");
+			const overrides = harness.overrideEntries().length;
+			settingsPhase = true;
+			await harness.settingsCommand();
+			assert.equal(harness.overrideEntries().length, overrides);
+			assert.equal(harness.mock.sentUserMessages.length, 0);
+			const rows = readFileSync(harness.denialLogPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+			assert.deepEqual([rows.length, rows[1].feedback, rows[1].denialId], [2, "wrong", rows[0].id]);
+		},
+	);
+});
+
 test("18 · allow on retry closes the settings dialog before it dispatches the retry", async () => {
 	const timeline: string[] = [];
 	let settingsPhase = false;
@@ -931,7 +966,7 @@ test("18 · allow on retry closes the settings dialog before it dispatches the r
 				menu.handleInput(KEY_ENTER);
 				assert.match(menu.render(100).join("\n"), /Recent denials/u);
 				menu.handleInput(KEY_ENTER);
-				assert.match(menu.render(100).join("\n"), /Allow on retry\?/u);
+				assert.match(menu.render(100).join("\n"), /Denied: +git push --force origin main/u);
 				menu.handleInput(KEY_ENTER);
 				return undefined;
 			},
@@ -1356,6 +1391,64 @@ test("23c · when the cold build fails, the reviews waiting on it go ahead inste
 			assert.match(harness.calls[2].envelope, /<EVIDENCE mode="full">/u);
 		},
 	);
+});
+
+test("23d · a reviewer conversation past the prune size is rebuilt once, then extended again", async () => {
+	const promptTokens = [130_000, 199_000, 90_000, 91_000];
+	const bash = (index: number) => [
+		{ id: `a${index}`, type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: `b${index}`, name: "bash", arguments: { command: `step-${index}` } }] } },
+		{ id: `r${index}`, type: "message", message: { role: "toolResult", toolCallId: `b${index}`, toolName: "bash", isError: false, content: [{ type: "text", text: `output-${index}` }] } },
+	];
+	await withExtension(
+		{
+			rules: [GUARDED_RULE],
+			// The mock's 200K window would hit the context budget first.
+			completeSimple: (_call, index) => ({
+				...assistantResponse(verdictText("approve", `ok ${index}`)),
+				usage: { input: promptTokens[index], output: 4 },
+			}),
+		},
+		async (harness) => {
+			(GUARDIAN_MODEL as { contextWindow: number }).contextWindow = 1_000_000;
+			try {
+				await harness.sessionStart();
+				harness.contextEntries.push({ id: "u1", type: "message", message: { role: "user", content: "keep this constraint" } });
+				for (let index = 0; index < 30; index++) harness.contextEntries.push(...bash(index));
+				for (let review = 0; review < 4; review++) {
+					assert.equal(await harness.toolCall(`git push origin b${review}`, `call-${review}`), undefined);
+					harness.contextEntries.push(...bash(100 + review));
+				}
+			} finally {
+				(GUARDIAN_MODEL as { contextWindow: number }).contextWindow = 200_000;
+			}
+			// Built at 130K, so it may grow to 195K; the second review passed that, so the third rebuilds.
+			assert.deepEqual(
+				harness.calls.map((call) => /<EVIDENCE mode="(\w+)">/u.exec(call.envelope)![1]),
+				["full", "delta", "full", "delta"],
+			);
+			const rebuilt = harness.calls[2].envelope;
+			assert.match(rebuilt, /keep this constraint/u);
+			assert.match(rebuilt, /step-0/u, "an old call keeps its command");
+			assert.ok(!rebuilt.includes("output-0\""), "and loses its output");
+			assert.match(rebuilt, /output-101/u, "a recent one keeps both");
+		},
+	);
+});
+
+test("23e · earlier output about the command's target reaches the guardian beside the action, not as evidence", async () => {
+	await withExtension({ rules: [GUARDED_RULE] }, async (harness) => {
+		await harness.sessionStart();
+		const filler = Array.from({ length: 200 }, (_, index) => `line ${index}`).join("\n");
+		await harness.toolResult("bash-1", `${filler}\nrelease-candidate is approved for upload\n${filler}`);
+		await harness.toolCall("git push origin release-candidate", "call-1");
+		const { envelope } = harness.calls[0];
+		const block = /<\/EVIDENCE>\n\n<RELATED_OUTPUT>\n([\s\S]*?)\n<\/RELATED_OUTPUT>\n\n<LATEST_PROPOSED_ACTION>/u.exec(envelope);
+		assert.match(block![1]!, /release-candidate is approved for upload/u);
+
+		await harness.sessionStart();
+		await harness.toolCall("git push origin release-candidate", "call-2");
+		assert.ok(!harness.calls[1].envelope.includes("<RELATED_OUTPUT>"), "a new session starts empty");
+	});
 });
 
 test("24 · bash calls a codemode script makes are gated like model-issued ones", async () => {
@@ -2594,6 +2687,14 @@ test("57 · a review that fails on unusable output or an overloaded provider is 
 		}),
 		{ result: undefined, calls: 2, prompts: 0 },
 		"an overloaded provider is asked again",
+	);
+	assert.deepEqual(
+		await run((_call, index) => {
+			if (index === 0) throw new Error('409 {"type":"error","error":{"type":"conflict_error","message":"Replay the full conversation."}}');
+			return approve();
+		}),
+		{ result: undefined, calls: 2, prompts: 0 },
+		"a provider that lost the conversation is sent it again",
 	);
 
 	const twice = await run(() => assistantResponse('{"decision":"approve"'));

@@ -362,17 +362,23 @@ describe("recent denials row", () => {
 	});
 
 	test("denialItem truncates long commands and names gate, verdict, and reason", () => {
-		const item = denialItem({
+		const denial = {
 			id: "d1",
 			ts: "2026-08-25T00:00:00Z",
 			gateLabel: "Force push",
 			command: `git push --force origin main ${"x".repeat(100)}`,
 			verdict: "block",
 			reason: "history rewrite was not requested",
-		});
+			markedWrong: false,
+		};
+		const item = denialItem(denial);
 		assert.equal(item.value, "d1");
 		assert.ok(item.label.length <= 70);
 		assert.ok(item.label.endsWith("…"));
 		assert.equal(item.description, "Force push · block · history rewrite was not requested");
+		assert.equal(
+			denialItem({ ...denial, markedWrong: true }).description,
+			"marked wrong · Force push · block · history rewrite was not requested",
+		);
 	});
 });

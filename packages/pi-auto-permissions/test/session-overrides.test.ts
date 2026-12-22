@@ -40,7 +40,7 @@ test("allow on retry persists exactly once before the nudge", () => {
   const mock = createMockPi();
   const overrides = createSessionOverrides(mock.pi);
   overrides.allowRetry(
-    { id: "d1", ts: "2026-09-24T00:00:00.000Z", gateLabel: "Push", command: "git push", verdict: "block", reason: "no" },
+    { id: "d1", ts: "2026-09-24T00:00:00.000Z", gateLabel: "Push", command: "git push", verdict: "block", reason: "no", markedWrong: false },
     undefined,
   );
 

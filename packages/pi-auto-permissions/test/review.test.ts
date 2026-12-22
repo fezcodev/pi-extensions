@@ -4,19 +4,18 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { findGates } from "../gates.ts";
 import {
-	applyFullRebuildEviction,
 	AUTO_PERMISSIONS_SYSTEM_PROMPT,
 	buildGuardianPolicySection,
 	buildReviewEnvelope,
 	collectReviewEvidence,
 	DEFAULT_EVIDENCE_CAPS,
-	FULL_REBUILD_KEEP_TOOL_RECORDS,
 	parsePermissionVerdict,
 	ReviewerOutputError,
 	SCRIPT_EVIDENCE_SYSTEM_PROMPT,
 	subagentContextSystemPrompt,
 	VERDICT_NOTE_MAX_CHARS,
 } from "../review.ts";
+import { applyFullRebuildEviction } from "../evidence-pruning.ts";
 
 function throwsWith(fn: () => unknown, needle: string): void {
 	assert.throws(fn, (error: unknown) => error instanceof Error && error.message.includes(needle));
@@ -60,7 +59,7 @@ describe("compact review evidence", () => {
 	});
 
 	test("carries an untrusted excerpt of shell output, and no other tool's payload", () => {
-		const long = `${"a".repeat(300)}MIDDLE_CANARY${"z".repeat(300)}`;
+		const long = `${"a".repeat(1200)}MIDDLE_CANARY${"z".repeat(1200)}`;
 		const entries = [
 			{ id: "u1", type: "message", message: { role: "user", content: "clean up the canary" } },
 			{
@@ -89,18 +88,18 @@ describe("compact review evidence", () => {
 			records[1]!.text,
 			'TOOL bash {"command":"git -C /tmp/canary/work status"} → error\nOUTPUT (untrusted excerpt): fatal: not a git repository',
 		);
-		assert.match(records[2]!.text, /\nOUTPUT \(untrusted excerpt\): a{280}\n…\[truncated \d+ chars\]…\nz{120}$/u);
+		assert.match(records[2]!.text, /\nOUTPUT \(untrusted excerpt\): a{1050}\n…\[truncated \d+ chars\]…\nz{450}$/u);
 		assert.ok(!records[2]!.text.includes("MIDDLE_CANARY"), "the middle of long output is elided");
 		assert.equal(records[3]!.text, 'TOOL bash {"command":"true"} → success', "blank output adds nothing");
 		assert.equal(records[4]!.text, 'TOOL read {"path":"/repo/README.md"} → success');
 		assert.ok(!JSON.stringify(records).includes("FILE_CONTENT_CANARY"));
 
-		// Older records collapse to their status; an excerpt never changes it.
+		// Older records keep the command and its status, and lose the excerpt.
 		const collapsed = applyFullRebuildEviction(records, 1);
 		assert.deepEqual(collapsed.slice(1).map((record) => record.text), [
-			"TOOL bash → error",
-			"TOOL functions.bash → success",
-			"TOOL bash → success",
+			'TOOL bash {"command":"git -C /tmp/canary/work status"} → error',
+			'TOOL functions.bash {"command":"cat big.log"} → success',
+			'TOOL bash {"command":"true"} → success',
 			'TOOL read {"path":"/repo/README.md"} → success',
 		]);
 	});
@@ -674,26 +673,6 @@ describe("evidence pruning", () => {
 		assert.deepEqual(first, second);
 	});
 
-	test("applyFullRebuildEviction collapses only older tool records and preserves keys", async () => {
-		const { applyFullRebuildEviction } = await import("../review.ts");
-		const records = [
-			{ key: "u1", source: "user" as const, text: "USER: do the thing" },
-			{ key: "t1", source: "tool" as const, text: 'TOOL bash {"command":"old one"} → success' },
-			{ key: "t2", source: "tool" as const, text: 'TOOL read {"path":"/x"} → error' },
-			{ key: "a1", source: "assistant" as const, text: "ASSISTANT: working" },
-			{ key: "t3", source: "tool" as const, text: 'TOOL bash {"command":"new one"} → success' },
-		];
-		const evicted = applyFullRebuildEviction(records, 1);
-		assert.deepEqual(evicted.map((r) => r.key), ["u1", "t1", "t2", "a1", "t3"]);
-		assert.equal(evicted[1].text, "TOOL bash → success");
-		assert.equal(evicted[2].text, "TOOL read → error");
-		assert.equal(evicted[3].text, "ASSISTANT: working");
-		assert.equal(evicted[4].text, 'TOOL bash {"command":"new one"} → success');
-		// 0 disables; keeping >= count leaves everything verbatim.
-		assert.deepEqual(applyFullRebuildEviction(records, 0), records);
-		assert.deepEqual(applyFullRebuildEviction(records, 3), records);
-	});
-
 	test("pins the hardcoded evidence pruning limits", () => {
 		assert.deepEqual(DEFAULT_EVIDENCE_CAPS, {
 			toolRecordMaxChars: 500,
@@ -701,27 +680,8 @@ describe("evidence pruning", () => {
 			compactionRecordMaxChars: 4000,
 			scriptRecordMaxChars: 8000,
 			nestedRecordMaxChars: 2000,
-			toolOutputMaxChars: 400,
+			toolOutputMaxChars: 1500,
 		});
-		assert.equal(FULL_REBUILD_KEEP_TOOL_RECORDS, 60);
-	});
-
-	test("applyFullRebuildEviction leaves CUSTOM records verbatim and uncounted", async () => {
-		const { applyFullRebuildEviction } = await import("../review.ts");
-		const custom = { key: "c1", source: "tool" as const, text: "CUSTOM subagent-notify: done, error" };
-		const records = [
-			custom,
-			{ key: "t1", source: "tool" as const, text: 'TOOL bash {"command":"old"} → success' },
-			{ key: "c2", source: "tool" as const, text: "CUSTOM plan-note: middle" },
-			{ key: "t2", source: "tool" as const, text: 'TOOL bash {"command":"new"} → error' },
-		];
-		const evicted = applyFullRebuildEviction(records, 1);
-		assert.equal(evicted[0].text, custom.text);
-		assert.equal(evicted[1].text, "TOOL bash → success");
-		assert.equal(evicted[2].text, "CUSTOM plan-note: middle");
-		assert.equal(evicted[3].text, 'TOOL bash {"command":"new"} → error');
-		assert.deepEqual(applyFullRebuildEviction(records, 0), records);
-		assert.deepEqual(applyFullRebuildEviction(records, 2), records);
 	});
 
 	test("an allowlisted injected message is user-source; everything else is capped tool-source", () => {
@@ -1047,8 +1007,14 @@ describe("script evidence", () => {
 		].join("\n"));
 	});
 
+	test("a finished script's record ends with a redacted excerpt of what it returned", () => {
+		const secret = "aB3dE5fG7h".repeat(3);
+		const returned = { ...finished, message: { ...finished.message, content: [{ type: "text", text: `backup size 12 MB, API_KEY=${secret}` }] } };
+		const text = collectReviewEvidence([user, assistant, returned], undefined, [], DEFAULT_EVIDENCE_CAPS).at(-1)!.text;
+		assert.match(text, /made these calls:[\s\S]*\nOUTPUT \(untrusted excerpt\): backup size 12 MB, API_KEY=\[redacted\]$/u);
+	});
+
 	test("a long script is capped head and tail, and older scripts collapse on a full rebuild", async () => {
-		const { applyFullRebuildEviction } = await import("../review.ts");
 		const long = { ...assistant, message: { ...assistant.message, content: [{ type: "toolCall", id: "s", name: "codemode", arguments: { code: "x".repeat(20_000) } }] } };
 		const capped = collectReviewEvidence([long], "s/1", [], DEFAULT_EVIDENCE_CAPS).at(-1)!;
 		assert.ok(capped.text.length < 8200);
@@ -1066,6 +1032,11 @@ describe("script evidence", () => {
 		]);
 		assert.deepEqual(evicted.slice(2), scripts.slice(2), "the newest five keep their source");
 		assert.deepEqual(evicted.map((record) => record.key), scripts.map((record) => record.key));
+	});
+
+	test("a delete of the command's own mktemp directory is resolved, a glob under it is not", () => {
+		assert.match(AUTO_PERMISSIONS_SYSTEM_PROMPT, /sets from mktemp \(D=\$\(mktemp -d\)\)[^.]*counts as resolved when the delete names exactly that variable/u);
+		assert.match(AUTO_PERMISSIONS_SYSTEM_PROMPT, /A glob or path under it [^.]* does not/u);
 	});
 
 	test("the policy tells the guardian a script is context, never authorization", () => {

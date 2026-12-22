@@ -13,7 +13,7 @@ import {
 } from "./config.js";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { patchAutoPermissionsConfig } from "./config-writer.js";
-import { readRecentDenials } from "./denial-log.js";
+import { appendDenialFeedback, readRecentDenials } from "./denial-log.js";
 import type { GuardianReviewer } from "./guardian-reviewer.js";
 import type { SessionOverrides } from "./session-overrides.js";
 import {
@@ -189,6 +189,7 @@ export function registerSettingsCommand(
             command: record.command,
             verdict: record.reviseFirst ? "revise first" : record.verdict,
             reason: record.reason,
+            markedWrong: record.markedWrong,
           }));
         } catch {
           return [];
@@ -219,6 +220,15 @@ export function registerSettingsCommand(
         closeSettings?.();
         overrides.allowRetry(denial, reviewer.lastEvidenceKey);
         ctx.ui.notify("Override added for the exact command; the agent may retry it.", "info");
+      };
+
+      const markWrong = (denial: DenialSummary): void => {
+        try {
+          appendDenialFeedback(denialLog.path, denial.id);
+          ctx.ui.notify("Marked as wrong in the denial log.", "info");
+        } catch (error) {
+          ctx.ui.notify(`Could not write the denial log: ${error instanceof Error ? error.message : String(error)}`, "warning");
+        }
       };
 
       const classifierRegistry = ctx.modelRegistry as unknown as {
@@ -253,6 +263,7 @@ export function registerSettingsCommand(
         const denialsHost: DenialsSubmenuHost = {
           recentDenials,
           allowRetry,
+          markWrong,
           settingsTheme: getSettingsListTheme(),
           selectTheme: getSelectListTheme(),
           requestRender: () => tui.requestRender(),

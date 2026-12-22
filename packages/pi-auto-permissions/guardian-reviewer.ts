@@ -17,16 +17,17 @@ import { detectUnattended, unattendedSystemPrompt } from "./unattended.js";
 import { mergeOverrideEvidence } from "./override-evidence.js";
 import type { ReviewScope } from "./review-scope.js";
 import type { SessionOverrides } from "./session-overrides.js";
+import { applyFullRebuildEviction, nextPruneAt } from "./evidence-pruning.js";
+import type { RelatedOutput } from "./output-memory.js";
 import {
-  applyFullRebuildEviction,
   buildGuardianPolicySection,
   buildReviewEnvelope,
   collectReviewEvidence,
   DEFAULT_EVIDENCE_CAPS,
-  FULL_REBUILD_KEEP_TOOL_RECORDS,
   INJECTED_USER_MESSAGE_SYSTEM_PROMPT,
   OVERRIDE_FEEDBACK_SYSTEM_PROMPT,
   parsePermissionVerdict,
+  RELATED_OUTPUT_SYSTEM_PROMPT,
   ReviewerOutputError,
   SCRIPT_EVIDENCE_SYSTEM_PROMPT,
   subagentContextSystemPrompt,
@@ -46,6 +47,8 @@ type ReviewerLineage = {
   messages: Message[];
   sessionId: string;
   lastPromptTokens: number;
+  /** Prompt size at which this conversation is rebuilt with its older history shortened. */
+  pruneAt: number;
 };
 
 const REVIEW_CONTEXT_RATIO = 0.8;
@@ -159,14 +162,16 @@ function assistantText(content: readonly unknown[]): string {
 
 /**
  * A failed review that a second request can fix: the reviewer answered with
- * something that is not a verdict, or the provider was overloaded. A rate
- * limit or a timeout is not: asking again at once meets the same wall.
+ * something that is not a verdict, the provider was overloaded, or it lost the
+ * conversation being extended (the failure dropped the lineage, so the retry
+ * sends all of it). A rate limit or a timeout is not: asking again at once
+ * meets the same wall.
  */
 export function isRetryableReviewFailure(error: unknown): boolean {
   if (error instanceof ReviewerOutputError) return true;
   const message = error instanceof Error ? error.message : String(error);
   if (/rate.?limit|\b429\b/iu.test(message)) return false;
-  return /overloaded|internal server error|\b(?:502|503|529)\b/iu.test(message);
+  return /overloaded|internal server error|conflict_error|\b(?:502|503|529)\b/iu.test(message);
 }
 
 /** Before Pi reports its loaded files (older Pi, or a review before the first turn), the cwd's own file. */
@@ -183,6 +188,8 @@ export interface PreparedReviewContext {
   systemPrompt: string;
   evidence: ReviewEvidenceRecord[];
   evidenceKeys: string[];
+  /** Earlier output lines that mention what the command names; sent beside the request, never as evidence records. */
+  related: RelatedOutput[];
   request: Parameters<typeof buildReviewEnvelope>[1];
   subagent: boolean;
 }
@@ -223,6 +230,7 @@ export function createGuardianReviewer(
     hcTerminal?: () => HcTerminal | undefined;
     /** The instruction files Pi loaded into the main agent's prompt this turn. */
     instructionFiles?: () => readonly InstructionFile[] | undefined;
+    relatedOutput?: (command: string) => RelatedOutput[];
   },
 ): GuardianReviewer {
   let reviewerLineage: ReviewerLineage | undefined;
@@ -340,6 +348,7 @@ export function createGuardianReviewer(
       buildSessionEnvironmentSection(sessionEnvironment),
       OVERRIDE_FEEDBACK_SYSTEM_PROMPT,
       SCRIPT_EVIDENCE_SYSTEM_PROMPT,
+      RELATED_OUTPUT_SYSTEM_PROMPT,
       ...(config.reviewEvidence.userMessageTypes.length ? [INJECTED_USER_MESSAGE_SYSTEM_PROMPT] : []),
     ].join("\n\n");
     // The files go last: policy stays contiguous, and the long file text ends the prompt.
@@ -363,6 +372,7 @@ export function createGuardianReviewer(
       systemPrompt,
       evidence,
       evidenceKeys,
+      related: deps.relatedOutput?.(scope.command) ?? [],
       request,
       subagent: subagentContext !== undefined,
     };
@@ -396,17 +406,17 @@ export function createGuardianReviewer(
       discardReviewerLineage();
       throw error;
     }
-    const { mainSessionId, systemPrompt, evidence, evidenceKeys, request, subagent } = prepared;
+    const { mainSessionId, systemPrompt, evidence, evidenceKeys, related, request, subagent } = prepared;
     const fingerprint = reviewerFingerprint(mainSessionId, model, config, systemPrompt, reasoning);
     const budget = reviewContextBudget(model.contextWindow);
     const makeUserMessage = (records: readonly ReviewEvidenceRecord[], mode: "full" | "delta"): Message => ({
       role: "user",
-      content: [{ type: "text", text: buildReviewEnvelope(records, request, mode) }],
+      content: [{ type: "text", text: buildReviewEnvelope(records, request, mode, related) }],
       timestamp: Date.now(),
     });
 
     let rebuildRecords: ReviewEvidenceRecord[] | undefined;
-    const fullEvidence = () => (rebuildRecords ??= applyFullRebuildEviction(evidence, FULL_REBUILD_KEEP_TOOL_RECORDS));
+    const fullEvidence = () => (rebuildRecords ??= applyFullRebuildEviction(evidence));
 
     // Concurrent reviews may all build on the same lineage. Only the first to
     // finish extends it; the others' exchanges are dropped, which loses nothing
@@ -422,7 +432,7 @@ export function createGuardianReviewer(
       base = observedLineage
         && observedLineage.fingerprint === fingerprint
         && evidencePrefixMatches(observedLineage.evidenceKeys, evidence)
-        && observedLineage.lastPromptTokens < budget
+        && observedLineage.lastPromptTokens < Math.min(budget, observedLineage.pruneAt)
         ? observedLineage
         : undefined;
       messages = base
@@ -509,12 +519,14 @@ export function createGuardianReviewer(
         throw new Error("review timed out or was cancelled");
       }
       if (reviewerLineage === observedLineage && reviewerGeneration === attemptGeneration) {
+        const lastPromptTokens = responsePromptTokens(response.usage);
         replaceLineage({
           fingerprint,
           evidenceKeys,
           messages: [...messages, response],
           sessionId,
-          lastPromptTokens: responsePromptTokens(response.usage),
+          lastPromptTokens,
+          pruneAt: base?.pruneAt ?? nextPruneAt(lastPromptTokens),
         });
       }
       return verdict;

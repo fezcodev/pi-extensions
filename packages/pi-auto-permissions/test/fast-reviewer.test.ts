@@ -87,6 +87,7 @@ function makePrepared(evidenceCount = 2): PreparedReviewContext {
 		systemPrompt: "SYSTEM POLICY",
 		evidence,
 		evidenceKeys: evidence.map((r) => r.key),
+		related: [],
 		request: { tool: "bash", input: { command: "git status" }, cwd: "/repo", gate: "shell command", group: "all-shell" },
 		subagent: false,
 	};
@@ -254,6 +255,39 @@ test("OpenAI Decisions transport uses explicit cache breakpoints, appends delta 
 	assert.equal(usageRows.length, 2);
 	assert.equal(usageRows[0].label, "fast-guardian");
 	assert.equal(usageRows[1].usage.cacheRead, 10_000);
+});
+
+test("the fast reviewer rebuilds its evidence once the prompt passes the prune size", async () => {
+	const promptTokens = [50_000, 125_000, 60_000];
+	const evidenceBlocks: number[] = [];
+	const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+		const input = JSON.parse(String(init?.body)).input as unknown[];
+		evidenceBlocks.push(input.length - 2);
+		return new Response(
+			JSON.stringify({ answers: makeOpenAIAnswers(0.94), usage: { input_tokens: promptTokens[evidenceBlocks.length - 1], output_tokens: 0 } }),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	}) as typeof fetch;
+	const scope = makeScope({
+		fastReviewer: {
+			mode: "active", provider: "openai", model: "gpt-6-luna", minApprove: 0.7, maxFlag: 0.03, timeoutMs: 3000, allShellOnly: true,
+			shadowLog: { enabled: true, path: "/tmp/unused.jsonl" },
+		},
+	});
+	const fast = createFastReviewer({ fetchImpl });
+	for (const count of [2, 3, 4]) await fast.review(scope, makePrepared(count), new AbortController().signal);
+	assert.deepEqual(evidenceBlocks, [1, 2, 1], "extended, then rebuilt as one block");
+});
+
+test("related output travels with the uncached request, outside every evidence block", () => {
+	const { evidence, request } = makePrepared(2);
+	const input = buildOpenAIDecisionsInput("SYS", evidence, [2], request, [{ from: "read a.md", lines: "RELATED_CANARY" }]) as Array<{
+		content: Array<{ text: string; prompt_cache_breakpoint?: unknown }>;
+	}>;
+	const carrying = input.filter((message) => message.content[0].text.includes("RELATED_CANARY"));
+	assert.equal(carrying.length, 1);
+	assert.equal(carrying[0], input.at(-1));
+	assert.equal(carrying[0].content[0].prompt_cache_breakpoint, undefined);
 });
 
 test("buildOpenAIDecisionsInput respects explicit cuts, JSON-encodes records against spoofing, and leaves request uncached", () => {

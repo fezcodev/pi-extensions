@@ -36,6 +36,19 @@ export interface DenialRecord {
   reviseFirst?: true;
 }
 
+/**
+ * The user's verdict that a denial should have been an approval: a row of its
+ * own in the same ledger, so the log stays append-only. Readers that predate
+ * it skip the row, which carries no command.
+ */
+interface DenialFeedbackRecord {
+  v: 1;
+  id: string;
+  ts: string;
+  denialId: string;
+  feedback: "wrong";
+}
+
 export function buildDenialRecord(input: {
   sessionId: string;
   cwd: string;
@@ -67,13 +80,23 @@ export function appendDenialRecord(path: string, record: DenialRecord): void {
   appendJsonlRecord(path, record, SIDECAR_ROTATE_BYTES);
 }
 
+export function appendDenialFeedback(path: string, denialId: string): void {
+  const record: DenialFeedbackRecord = { v: 1, id: randomUUID(), ts: new Date().toISOString(), denialId, feedback: "wrong" };
+  appendJsonlRecord(path, record, SIDECAR_ROTATE_BYTES);
+}
+
+/** A denial as read back, with the user's later feedback on it. */
+export interface LoggedDenial extends DenialRecord {
+  markedWrong: boolean;
+}
+
 /**
  * The newest `limit` denials, newest first, for the `/auto-permissions`
  * Recent denials view. Malformed lines are skipped, a missing file is an
  * empty history, and only the live generation is read — the rotated `.1`
  * file is archival.
  */
-export function readRecentDenials(path: string, limit: number): DenialRecord[] {
+export function readRecentDenials(path: string, limit: number): LoggedDenial[] {
   let content: string;
   try {
     content = readFileSync(path, "utf8");
@@ -81,10 +104,16 @@ export function readRecentDenials(path: string, limit: number): DenialRecord[] {
     return [];
   }
   const records: DenialRecord[] = [];
+  const wrong = new Set<string>();
   for (const line of content.split("\n")) {
     if (!line.trim()) continue;
     try {
       const value = JSON.parse(line) as DenialRecord;
+      const feedback = value as unknown as Partial<DenialFeedbackRecord> | null;
+      if (feedback?.v === 1 && feedback.feedback === "wrong" && typeof feedback.denialId === "string") {
+        wrong.add(feedback.denialId);
+        continue;
+      }
       if (
         value && typeof value === "object" && value.v === 1
         && typeof value.command === "string"
@@ -98,5 +127,5 @@ export function readRecentDenials(path: string, limit: number): DenialRecord[] {
       // Skip unparsable lines; the log is append-only best effort.
     }
   }
-  return records.slice(-limit).reverse();
+  return records.slice(-limit).reverse().map((record) => ({ ...record, markedWrong: wrong.has(record.id) }));
 }

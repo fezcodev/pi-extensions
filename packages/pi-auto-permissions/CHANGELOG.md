@@ -1,5 +1,19 @@
 # @hank-warren/pi-auto-permissions
 
+## 0.31.0
+
+### Minor Changes
+
+- Give the reviewers the evidence they were missing, and keep their conversations small.
+
+  - **Script results and related output.** The reviewers now see an excerpt of what a codemode script returned, and up to 1500 characters of each shell output instead of 400. Recent output of `bash`, `read`, `process` and `codemode`, including calls inside a running script, is also kept in memory and searched for the names in the proposed command; the best-matching lines travel beside the action as untrusted `<RELATED_OUTPUT>`. A runbook step in the middle of a long file now reaches the reviewer. File lines can therefore reach your reviewer providers: files that exist to hold credentials are skipped, and credential-shaped text is redacted from every excerpt.
+  - **Pruning.** Once a review's prompt passes 120,000 tokens, the conversation is rebuilt with your messages whole, the newest 20 tool calls in full, and older calls shortened to their command and status. Older calls used to lose the command. The fast reviewer follows the same rule.
+  - **`mktemp` deletes.** `D=$(mktemp -d) … rm -rf "$D"` in one command is no longer sent back for a literal path. A glob or path under the variable still is.
+  - **Mark as wrong.** `/auto-permissions` → Recent denials can record that a denial should have been an approval. It is logged beside the denial for policy tuning and allows nothing.
+  - **Lost conversations.** A review that fails because the provider lost the reviewer conversation (`409 conflict_error`) is retried once with the full evidence.
+
+  Existing reviewer lineages rebuild once after upgrade, because the reviewer prompt changed.
+
 ## 0.30.2
 
 ### Patch Changes

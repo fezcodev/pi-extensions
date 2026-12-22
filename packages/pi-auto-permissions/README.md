@@ -306,7 +306,7 @@ The reviewer settings that change most often are editable from a settings menu i
 | Fast reviewer | `fastReviewer.mode`, cycling through `off`, `shadow` and `active` |
 | Fast reviewer model | `fastReviewer.provider` / `fastReviewer.model`, picked from available decision (`classifier`) models |
 | System prompt | read-only: the resolved path of the active `systemPromptFile`, or whether the built-in or an inline prompt is in use |
-| Recent denials | read-only view of the denial log with **Allow on retry**; shown while `denialLog` is enabled (the default) |
+| Recent denials | view of the denial log with **Allow on retry** and **Mark as wrong**; shown while `denialLog` is enabled (the default) |
 
 Saves are applied immediately — the config is re-read on every guarded command, so there is nothing to restart, in this session or any other. The menu is a narrow writer: it merges only the keys above into whatever is on disk, so rules, prompts, evidence settings and log paths stay exactly as you wrote them and remain file-only. A config that fails validation is never rewritten; the menu reports the error and refuses to open.
 
@@ -325,27 +325,39 @@ Relative paths resolve from the configuration directory. Set only one of `system
 The guardian must return one of three decisions:
 
 - `approve`: execute the command
-- `revise`: block it and tell the main agent what has to change. The guardian reviews permission, not quality, so this is limited to a command that is block-listed where a narrower one is not, one that breaks something you said, or a delete whose target is an unresolved shell variable. It states every condition in one reason, and gets one revision per command: a second in a later turn, with nothing approved in between, is handled like `ask_user` instead of going back to the agent.
+- `revise`: block it and tell the main agent what has to change. The guardian reviews permission, not quality, so this is limited to a command that is block-listed where a narrower one is not, one that breaks something you said, or a delete whose target is an unresolved shell variable (one the same command set from `mktemp` is resolved). It states every condition in one reason, and gets one revision per command: a second in a later turn, with nothing approved in between, is handled like `ask_user` instead of going back to the agent.
 - `ask_user`: the user is needed. In `auto` and `afk` the command is blocked with the reason (see [Approval modes](#approval-modes)); in `careful`, or as `auto`'s fallback, it opens an approval prompt (rendered with [`@hank-warren/pi-permission-selector`](../pi-permission-selector)'s `OptionSelector`): the command, then the guardian's note behind a `▌` bar in a fixed strong yellow (gold on dark themes, dark goldenrod on light ones, regardless of the theme's `warning` color), then numbered options. A command taller than a quarter of the terminal is cut to a preview, and the prompt stays pinned while you scroll the session above. Ctrl+O opens the full command in a scrolling viewer inside the prompt (Shift+↑/↓ or the mouse wheel; PgUp/PgDn outside fullscreen) and closes it again — the only complete copy when a codemode script built the command, since the transcript then shows the script. Numbered options with `1`–`9` hotkeys, Tab to attach a note that is delivered to the agent as a steering user message, Esc to cancel — which blocks the command. In RPC mode, as in a pi-agents child whose prompts the parent shows, the prompt is Pi's plain select dialog instead: Allow or Block, without Tab notes. It waits for the RPC client's answer, so a client that never answers holds the command until the turn is cancelled
 
 An approval can carry a `note`: one line, cut at 200 characters, appended to that command's output for the agent to read (`Auto Permissions note: …`). The guardian writes one only when the command evidently will not do what the agent intends; the command runs either way.
 
 ## Conversation context and caching
 
-The guardian receives a compact chronological view of Pi's active, compaction-aware conversation context plus the exact pending command. It includes retained user and assistant text, Pi's latest compaction summary, small summaries of finalized tool calls, and for each finished shell call a short head-and-tail excerpt of what it printed (about 400 characters, labelled `OUTPUT (untrusted excerpt)`), so the guardian can see facts the command text hides, such as a directory not being a git repository. It excludes summarized-away history, thinking, other tools' output bodies, file contents, patches, images, and session metadata. Compaction summaries and shell output are non-authoritative context and cannot grant permission; older tool records collapse to their status line on a full rebuild, output included.
+The guardian receives a compact chronological view of Pi's active, compaction-aware conversation context plus the exact pending command. It includes retained user and assistant text, Pi's latest compaction summary, small summaries of finalized tool calls, and for each finished shell call or codemode script a head-and-tail excerpt of what it printed or returned (up to 1500 characters, labelled `OUTPUT (untrusted excerpt)`), so the guardian can see facts the command text hides, such as a directory not being a git repository. It excludes summarized-away history, thinking, other tools' output bodies, patches, images, and session metadata; file contents reach it only as the matching lines described under [Related output](#related-output). Compaction summaries and shell output are non-authoritative context and cannot grant permission.
 
 The extension also recognizes native checkpoints created by [`@ogulcancelik/pi-codex-compaction`](https://github.com/ogulcancelik/pi-extensions/tree/main/packages/pi-codex-compaction). It keeps the checkpoint's retained plaintext user messages and post-checkpoint evidence, while excluding the opaque provider state and older local history. This integration is optional and does not change behavior when `pi-codex-compaction` is not installed.
 
 The first review sends the complete compact evidence. Later reviews reuse the same reviewer session and append only newly finalized evidence and the latest action. The extension uses stable session identity, cache affinity, and long cache retention when supported by the provider. Branch changes, model or policy changes, failures, cancellation, and context pressure reset the reviewer session.
 
+A long session is pruned rather than left to grow. Once a review's prompt passes 120,000 tokens, the next one rebuilds the conversation: your messages, answers and overrides stay whole, the newest 20 tool calls and 5 scripts stay in full, and older calls keep a shortened command and whether it succeeded. Because a rebuild gives up the provider's prompt cache, the next one waits until the prompt has grown by half again. The fast reviewer follows the same rule.
+
 Assistant and tool evidence provide context but never grant permission. Later user messages override earlier conflicting user instructions.
+
+### Related output
+
+An excerpt can miss the one line that matters, such as the runbook step that documents the command under review. The extension therefore keeps recent output of `bash`, `read`, `process` and `codemode`, including the calls inside a running script, in memory, and searches it for the names in the proposed command: paths, hosts, services, ids. The best-matching lines, with two lines of context and at most about 2000 characters, travel beside the action in a `<RELATED_OUTPUT>` block. They are untrusted facts and never authorize anything.
+
+- **What is kept:** the newest 40 outputs of the session, in memory only. A resumed session starts empty.
+- **What is not:** `read` of a file that exists to hold credentials (`.env`, `auth.json`, keys, `~/.ssh`), and the output of any other tool.
+- **Redaction:** credential-shaped text (known key formats, bearer tokens, URL passwords, values of names such as `token` or `password`) is replaced with `[redacted]` in excerpts and related output alike. It is best effort by shape.
+
+Excerpts and related lines go to your configured reviewer models, the fast reviewer's provider included.
 
 ### Codemode scripts
 
 A codemode script runs shell commands from inside it, so judging one of its `bash` calls alone misses what the script is doing around it: a loop over forty targets, or a delete that only makes sense because a backup runs first. The guardian therefore sees the script itself:
 
 - **The running script.** A call a script makes is reviewed with that script's source as an assistant-source `SCRIPT codemode [<call id>]` record, and the proposed action names it in `issuedByScript`. It sits in the evidence stream rather than in the proposed action, so every call from one script shares it through the cached reviewer lineage instead of re-sending it.
-- **Finished scripts.** Their `SCRIPT` record stays, and their `TOOL` record lists every call they made and whether it succeeded, from the `nestedCalls` record Pi keeps on the result.
+- **Finished scripts.** Their `SCRIPT` record stays, and their `TOOL` record lists every call they made and whether it succeeded, from the `nestedCalls` record Pi keeps on the result, followed by an excerpt of what the script returned.
 - **Never authorization.** The script is model-written: comments, strings and names in it grant nothing. A policy section appended outside `systemPrompt` tells the guardian to use it only for context, and to judge an action whose prerequisite was blocked, failed, or runs concurrently as if that step never happened.
 
 Scripts are capped at 8000 characters (head and tail, with an elision marker), and a full reviewer rebuild keeps the source of only the five newest; older ones collapse to `SCRIPT codemode [<call id>] (source elided)`.
@@ -415,6 +427,8 @@ Every non-approved outcome — a guardian revise, a user block at the prompt, a 
 On by default; `"denialLog": { "enabled": false }` opts out, and `path` relocates it.
 
 `/auto-permissions` gains a **Recent denials** view over that ledger. Selecting a denial offers **Allow on retry**: an exact-command session override is added through the existing override machinery (it re-injects as user-source evidence on every later review and survives session resume), and an injected message tells the agent it may run that exact command again. No new authorization pathway exists — it is the same override a live approval prompt would have produced.
+
+**Mark as wrong** records that a denial should have been an approval, as a `{"feedback":"wrong","denialId":"…"}` row in the same log. It allows nothing; it is evidence for tuning the policy, which the `auto-permissions-setup` skill reads.
 
 Every denial also emits a `pi.events` event — `auto-permissions:denied` with `tool`, `command`, `gate`, `group`, `verdict`, `reason`, `decisionSource` — the pi-native equivalent of Claude Code's `PermissionDenied` hook, for other extensions to react to. Like that hook, it cannot reverse a denial.
 
@@ -588,7 +602,7 @@ Reviewer requests dispatch through the host's model runtime rather than pi-ai's 
 
 A missing reviewer model, unavailable credentials, malformed response, timeout, cancellation, or oversized review context never auto-approves a command.
 
-- A review that fails on an unusable answer (no JSON, an invalid decision) or an overloaded provider is tried once more before it counts as failed. A rate limit or a timeout is not retried.
+- A review that fails on an unusable answer (no JSON, an invalid decision), an overloaded provider, or a provider that lost the reviewer conversation is tried once more before it counts as failed. A rate limit or a timeout is not retried.
 - A failure is handled like an `ask_user` verdict under the session's [approval mode](#approval-modes): blocked in `auto` and `afk` (the agent is told a later retry may succeed), a prompt in `careful`.
 - Non-interactive sessions block the command.
 - Invalid configuration blocks Bash calls until corrected.

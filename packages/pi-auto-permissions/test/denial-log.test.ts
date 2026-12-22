@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync, truncateSync, writeFileSync, append
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	appendDenialFeedback,
 	appendDenialRecord,
 	buildDenialRecord,
 	readRecentDenials,
@@ -61,6 +62,19 @@ describe("denial log", () => {
 		const recent = readRecentDenials(path, 10);
 		assert.deepEqual(recent.map((entry) => entry.command), ["another-real-command", "real-command"]);
 		assert.equal(recent[0].verdict, "revise");
+	});
+
+	test("feedback marks its denial without counting as one", () => {
+		const path = tempPath();
+		const mistaken = record("rm -rf \"$D\"", "revise");
+		appendDenialRecord(path, mistaken);
+		appendDenialRecord(path, record("git push --force"));
+		appendDenialFeedback(path, mistaken.id);
+
+		assert.deepEqual(
+			readRecentDenials(path, 10).map((entry) => [entry.command, entry.markedWrong]),
+			[["git push --force", false], ["rm -rf \"$D\"", true]],
+		);
 	});
 
 	test("only well-shaped v1 records are returned", () => {

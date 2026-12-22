@@ -19,7 +19,7 @@ Use whatever is installed locally. Do not stop because one source is absent.
 Find the active config through `PI_AUTO_PERMISSIONS_CONFIG` or `$PI_CODING_AGENT_DIR/pi-auto-permissions/config.json`, then inspect the sidecars configured there (defaulting beside the config):
 
 1. `usage.jsonl`
-2. `denials.jsonl`
+2. `denials.jsonl` (a row with `"feedback": "wrong"` is the user marking the denial in `denialId` as a mistake: weigh those first)
 3. `review-evals.jsonl`
 
 Each sidecar may have a rotated previous generation beside it (for example `usage.jsonl.1`); read it too when present.

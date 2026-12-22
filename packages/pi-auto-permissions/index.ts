@@ -30,6 +30,7 @@ import { REVIEWER_FILE_GATE, type Gate } from "./gates.js";
 import { commandNamesReviewerFile, describeReviewerFileWrite, reviewerFileAt, reviewerFiles } from "./policy-file.js";
 import { classifyCommand } from "./classify.js";
 import type { PermissionVerdict, ReviewEvidenceRecord } from "./review.js";
+import { OutputMemory } from "./output-memory.js";
 import { promptSelect, setHerdrBlocked } from "./prompt-select.js";
 import { RemotePrompts, type RemotePromptHandle } from "./remote-answers.js";
 import { createReviewDisplay, defaultReviewerLabel } from "./review-display.js";
@@ -321,7 +322,13 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
   // session_shutdown aborts it, session_start synchronously aborts and replaces
   // it, and nothing else touches it.
   let instructionFiles: readonly InstructionFile[] | undefined;
-  const reviewer = createGuardianReviewer({ overrides, hcTerminal: () => hcTerminal, instructionFiles: () => instructionFiles });
+  const outputs = new OutputMemory();
+  const reviewer = createGuardianReviewer({
+    overrides,
+    hcTerminal: () => hcTerminal,
+    instructionFiles: () => instructionFiles,
+    relatedOutput: (command) => outputs.relatedTo(command),
+  });
   const fastReviewer = createFastReviewer();
   const display = createReviewDisplay({ isSessionActive: () => !reviewer.lifecycleSignal.aborted });
 
@@ -1050,8 +1057,14 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
     }
   });
 
-  // An approval's note reaches the agent on the result of the call it was about.
   pi.on("tool_result", (event) => {
+    outputs.remember({
+      toolName: event.toolName,
+      input: event.input,
+      content: event.content,
+      nested: event.parentToolCallId !== undefined,
+    });
+    // An approval's note reaches the agent on the result of the call it was about.
     const note = approvalNotes.get(event.toolCallId);
     if (note === undefined) return;
     approvalNotes.delete(event.toolCallId);
@@ -1194,6 +1207,7 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
     endScripts();
     finishedCalls.clear();
     scriptRoots.clear();
+    outputs.clear();
   }
 
   pi.on("session_shutdown", async (_event, ctx) => {
