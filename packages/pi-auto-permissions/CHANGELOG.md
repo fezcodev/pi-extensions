@@ -1,5 +1,11 @@
 # @hank-warren/pi-auto-permissions
 
+## 0.30.2
+
+### Patch Changes
+
+- Recognise the reviewer's own files under every path Pi 1.11 accepts. Pi 1.11 keeps a leading `@` and unicode spaces in a path, so a symlink with such a name could reach the policy or config without a review. The reviewer is now also told which of its files a write really changes, so it no longer approves a change to its policy made through a link with another name.
+
 ## 0.30.1
 
 ### Patch Changes

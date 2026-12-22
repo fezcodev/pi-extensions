@@ -27,7 +27,7 @@ import {
   type PromptEvaluationUserChoice,
 } from "./evaluation-log.js";
 import { REVIEWER_FILE_GATE, type Gate } from "./gates.js";
-import { commandNamesReviewerFile, describeReviewerFileWrite, reviewerFileAt } from "./policy-file.js";
+import { commandNamesReviewerFile, describeReviewerFileWrite, reviewerFileAt, reviewerFiles } from "./policy-file.js";
 import { classifyCommand } from "./classify.js";
 import type { PermissionVerdict, ReviewEvidenceRecord } from "./review.js";
 import { promptSelect, setHerdrBlocked } from "./prompt-select.js";
@@ -203,15 +203,19 @@ function isBashTool(name: string): boolean {
 }
 
 /**
- * A file tool's edit or write to the reviewer's own policy or config, as the
- * text it is reviewed, shown and recorded under; undefined for any other call.
+ * A file tool's edit or write to the reviewer's own policy or config: the file
+ * it changes, and the text it is shown and recorded under; undefined for any
+ * other call.
  */
-function reviewerFileWrite(toolName: string, input: unknown, cwd: string): string | undefined {
+function reviewerFileWrite(toolName: string, input: unknown, cwd: string): { file: string; text: string } | undefined {
   const base = toolName.slice(toolName.lastIndexOf(".") + 1);
   if (base !== "edit" && base !== "write") return undefined;
   const path = (input as { path?: unknown } | undefined)?.path;
   if (typeof path !== "string") return undefined;
-  return reviewerFileAt(path, cwd) ? describeReviewerFileWrite(toolName, path, input) : undefined;
+  const files = reviewerFiles();
+  const which = reviewerFileAt(path, cwd, files);
+  if (!which) return undefined;
+  return { file: files[which], text: describeReviewerFileWrite(toolName, path, input, files[which]) };
 }
 
 function sameKeys(a: readonly string[], b: readonly string[]): boolean {
@@ -1075,7 +1079,7 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
     const fileWrite = isBashTool(event.toolName) ? undefined : reviewerFileWrite(event.toolName, event.input, ctx.cwd);
     if (!isBashTool(event.toolName) && fileWrite === undefined) return;
     if (hcLookup) await hcLookup;
-    const command = fileWrite ?? (event.input as { command: string }).command;
+    const command = fileWrite?.text ?? (event.input as { command: string }).command;
     const lifecycleSignal = reviewer.lifecycleSignal;
 
     let config: AutoPermissionsConfig;
@@ -1093,6 +1097,7 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
       toolName: event.toolName,
       toolCallId: event.toolCallId,
       ...(scriptToolCallId ? { scriptToolCallId } : {}),
+      ...(fileWrite ? { reviewerFile: fileWrite.file } : {}),
     };
     const input = event.input as Record<string, unknown>;
     const classified: ReturnType<typeof classifyCommand> = fileWrite === undefined

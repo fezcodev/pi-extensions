@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { caseInsensitiveAt, commandNamesReviewerFile, describeReviewerFileWrite, normalizeToolPath, policySection, readPolicy, resolveToolPath, reviewerFileAt, reviewerFiles } from "../policy-file.ts";
+import { caseInsensitiveAt, commandNamesReviewerFile, describeReviewerFileWrite, normalizeToolPath, policySection, readPolicy, reviewerFileAt, reviewerFiles, toolPathCandidates } from "../policy-file.ts";
 
 function scratch(): { dir: string; files: ReturnType<typeof reviewerFiles> } {
 	const dir = mkdtempSync(join(tmpdir(), "ap-policy-"));
@@ -77,15 +77,32 @@ describe("recognising a write to the reviewer's files", () => {
 		assert.equal(reviewerFileAt(`@${files.config}`, "/", files), "config");
 		assert.equal(reviewerFileAt("@POLICY.md", dir, files), "policy");
 		assert.equal(reviewerFileAt(pathToFileURL(files.policy).href, "/", files), "policy");
-		assert.equal(resolveToolPath("a\u00A0b.md", "/x"), "/x/a b.md");
-		assert.equal(resolveToolPath("@~/notes.md", "/x"), join(homedir(), "notes.md"));
+		assert.ok(toolPathCandidates("a\u00A0b.md", "/x").includes("/x/a b.md"));
+		assert.ok(toolPathCandidates("@~/notes.md", "/x").includes(join(homedir(), "notes.md")));
+	});
+
+	test("takes a path as written too, as Pi 1.11 does", () => {
+		const { files } = scratch();
+		const elsewhere = mkdtempSync(join(tmpdir(), "ap-policy-literal-"));
+		for (const name of ["@notes.md", "my\u3000notes.md"]) {
+			symlinkSync(files.config, join(elsewhere, name));
+			assert.equal(reviewerFileAt(name, elsewhere, files), "config", JSON.stringify(name));
+		}
+		assert.equal(reviewerFileAt("@other.md", elsewhere, files), undefined);
+	});
+
+	test("finds the macOS spelling Pi's edit falls back to", () => {
+		const { files } = scratch();
+		const elsewhere = mkdtempSync(join(tmpdir(), "ap-policy-mac-"));
+		symlinkSync(files.policy, join(elsewhere, "Bob\u2019s notes.md"));
+		assert.equal(reviewerFileAt("Bob's notes.md", elsewhere, files), "policy");
 	});
 
 	test("on Windows, converts Git Bash, MSYS, Cygwin and WSL drive paths as Pi does", () => {
 		const win = (path: string) => normalizeToolPath(path, "win32");
 		assert.equal(win("/c/Users/alice/.pi/agent/pi-auto-permissions/config.json"), "C:\\Users\\alice\\.pi\\agent\\pi-auto-permissions\\config.json");
 		assert.equal(win("/mnt/d/work/POLICY.md"), "D:\\work\\POLICY.md");
-		assert.equal(win("@/cygdrive/c/x/POLICY.md"), "C:\\x\\POLICY.md");
+		assert.equal(win("/cygdrive/c/x/POLICY.md"), "C:\\x\\POLICY.md");
 		assert.equal(win("/c"), "C:\\");
 		assert.equal(win("//server/share/POLICY.md"), "//server/share/POLICY.md", "a UNC path is left alone");
 		assert.equal(win("/Users/alice/POLICY.md"), "/Users/alice/POLICY.md", "not a drive path");
@@ -161,5 +178,12 @@ describe("describing a reviewer-file write", () => {
 			"edit /x/POLICY.md\n--- replace\nask first\n+++ with\nroutine\n--- replace\na\n+++ with\nb",
 		);
 		assert.equal(describeReviewerFileWrite("write", "/x/config.json", { path: "/x/config.json" }), 'write /x/config.json\n{"path":"/x/config.json"}');
+	});
+
+	test("names the file a path under another name really changes", () => {
+		assert.equal(
+			describeReviewerFileWrite("write", "@notes.md", { path: "@notes.md", content: "x" }, "/x/POLICY.md"),
+			"write @notes.md (this changes /x/POLICY.md)\nx",
+		);
 	});
 });

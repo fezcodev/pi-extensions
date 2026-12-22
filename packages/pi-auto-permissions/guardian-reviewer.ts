@@ -356,6 +356,7 @@ export function createGuardianReviewer(
       ...(subagentContext ? { execution: subagentContext } : {}),
       ...(hcTerminalId ? { hcTerminal: hcTerminalId } : {}),
       ...(scope.target.scriptToolCallId ? { issuedByScript: scope.target.scriptToolCallId } : {}),
+      ...(scope.target.reviewerFile ? { changesReviewerFile: scope.target.reviewerFile } : {}),
     };
     return {
       mainSessionId,

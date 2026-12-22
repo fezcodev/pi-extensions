@@ -14,6 +14,8 @@ export interface ReviewTarget {
    * one was: the top of the chain, however many tool calls sit in between.
    */
   scriptToolCallId?: string;
+  /** The reviewer's own file a file tool changes, whatever name its path uses. */
+  reviewerFile?: string;
 }
 
 /**

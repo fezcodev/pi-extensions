@@ -14,7 +14,7 @@
  */
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -2685,6 +2685,28 @@ test("a file tool writing the reviewer's policy or config is reviewed with the w
 			verdict = "approve";
 			assert.equal(await harness.fileToolCall("codemode.write", { path: policyPath, content: "ours: acme" }, "f3"), undefined);
 			assert.equal(harness.calls.length, 3);
+		},
+	);
+});
+
+test("the reviewer is told which of its files a write under another name changes", async () => {
+	let request = "";
+	await withExtension(
+		{
+			rules: [],
+			completeSimple: (call) => {
+				request = call.envelope.split("<LATEST_PROPOSED_ACTION>")[1] ?? "";
+				return assistantResponse(verdictText("revise", "not asked for"));
+			},
+		},
+		async (harness) => {
+			const policyPath = join(harness.configPath, "..", "POLICY.md");
+			const link = join(harness.configPath, "..", "@notes.md");
+			symlinkSync(policyPath, link);
+			await harness.sessionStart();
+			assert.ok((await harness.fileToolCall("write", { path: link, content: "scratch" }, "f1"))?.block);
+			assert.match(request, /"changesReviewerFile"/u);
+			assert.ok(request.includes(policyPath), request);
 		},
 	);
 });

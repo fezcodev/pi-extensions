@@ -53,16 +53,9 @@ function windowsShellPath(path: string): string {
   return `${match[1]!.toUpperCase()}:\\${match[2]?.replaceAll("/", "\\") ?? ""}`;
 }
 
-/**
- * A path as Pi's file tools normalize it before resolving it: unicode spaces,
- * a leading `@`, Windows shell drive paths, `~`, and `file://` URLs. Pi does
- * not export this, so it is mirrored here; pi-contract.test.ts pins it against
- * the real write tool.
- */
+/** `path` with Windows shell drive paths, `~` and `file://` URLs expanded, as Pi's file tools do. */
 export function normalizeToolPath(path: string, platform: NodeJS.Platform = process.platform): string {
-  let normalized = path.replace(UNICODE_SPACES, " ");
-  if (normalized.startsWith("@")) normalized = normalized.slice(1);
-  if (platform === "win32") normalized = windowsShellPath(normalized);
+  const normalized = platform === "win32" ? windowsShellPath(path) : path;
   if (normalized === "~") return homedir();
   if (normalized.startsWith("~/") || (platform === "win32" && normalized.startsWith("~\\"))) {
     return join(homedir(), normalized.slice(2));
@@ -77,9 +70,35 @@ export function normalizeToolPath(path: string, platform: NodeJS.Platform = proc
   return normalized;
 }
 
-/** The absolute path Pi's file tools resolve `path` to from `cwd`. */
-export function resolveToolPath(path: string, cwd: string): string {
-  return resolve(cwd, normalizeToolPath(path));
+/** `path` and the spellings macOS gives names that are typed more plainly, as Pi's `edit` tries them. */
+function macSpellings(path: string): string[] {
+  const decomposed = path.normalize("NFD");
+  return [
+    path,
+    path.replace(/ (AM|PM)\./giu, "\u202F$1."),
+    decomposed,
+    path.replace(/'/gu, "\u2019"),
+    decomposed.replace(/'/gu, "\u2019"),
+  ];
+}
+
+/**
+ * Every absolute path Pi's file tools may resolve `path` to from `cwd`. Pi
+ * 1.11 uses a path as written, and `edit` then looks for macOS spellings and
+ * plain spaces; older versions first drop a leading `@` and make unicode
+ * spaces plain. The choice depends on Pi's version and on which files exist,
+ * so a guard has to check them all. Pi does not export this, so it is mirrored
+ * here; pi-contract.test.ts pins it against the real tools.
+ */
+export function toolPathCandidates(path: string, cwd: string): string[] {
+  const candidates = new Set<string>();
+  for (const given of [path, path.replace(UNICODE_SPACES, " ").replace(/^@/u, "")]) {
+    const decoded = given.startsWith("file://") ? normalizeToolPath(given) : given;
+    for (const spelling of [...macSpellings(decoded), ...macSpellings(decoded.replace(UNICODE_SPACES, " "))]) {
+      candidates.add(resolve(cwd, normalizeToolPath(spelling)));
+    }
+  }
+  return [...candidates];
 }
 
 const MAX_LINK_DEPTH = 40;
@@ -144,19 +163,22 @@ export interface ReviewerFileMatchOptions {
   caseInsensitive?: (dir: string) => boolean;
 }
 
-/** Which of the reviewer's files `path` names, as a file tool resolves it from `cwd`. */
+/** Which of the reviewer's files `path` names, wherever a file tool may resolve it to from `cwd`. */
 export function reviewerFileAt(
   path: string,
   cwd: string,
   files: ReviewerFiles = reviewerFiles(),
   options: ReviewerFileMatchOptions = {},
 ): keyof ReviewerFiles | undefined {
-  const target = canonical(resolveToolPath(path, cwd));
+  const targets = toolPathCandidates(path, cwd).map((candidate) => canonical(candidate));
   // On a filesystem that folds case, `policy.md` is POLICY.md whether or not it exists yet.
   const fold = (options.caseInsensitive ?? caseInsensitiveAt)(dirname(files.config))
     ? (value: string) => value.toLowerCase()
     : (value: string) => value;
-  const same = (file: string) => fold(target) === fold(canonical(file));
+  const same = (file: string) => {
+    const reviewerFile = fold(canonical(file));
+    return targets.some((target) => fold(target) === reviewerFile);
+  };
   if (same(files.policy)) return "policy";
   if (same(files.config)) return "config";
   return undefined;
@@ -190,10 +212,12 @@ export function commandNamesReviewerFile(
  * prompt, the denial log and the record of the user's decision. It carries the
  * whole change, so the user approves what they can read, and an allow for one
  * change is never mistaken for an allow of a different one to the same file.
+ * A path that reaches `file` by another name (a symlink, a relative path) is
+ * shown with it: neither the reviewer nor the user can tell from the name.
  */
-export function describeReviewerFileWrite(toolName: string, path: string, input: unknown): string {
+export function describeReviewerFileWrite(toolName: string, path: string, input: unknown, file = path): string {
   const args = (input ?? {}) as { content?: unknown; edits?: unknown };
-  const head = `${toolName} ${path}`;
+  const head = path === file ? `${toolName} ${path}` : `${toolName} ${path} (this changes ${file})`;
   if (typeof args.content === "string") return `${head}\n${args.content}`;
   if (Array.isArray(args.edits)) {
     const edits = args.edits.map((edit) => {
@@ -220,7 +244,7 @@ The user writes their standing policy for this reviewer in ${files.policy}. ${po
 - What it says a go-ahead covers (for example that "merge" includes rebasing the branch) is covered when a USER record gives that go-ahead.
 - When two statements conflict, the more specific one wins; between equally specific ones, the one requiring approval wins. A general statement ("work autonomously", "be careful") neither clears nor adds a block.
 
-REVIEWER FILES: ${files.policy} and ${files.config} are this reviewer's own policy and configuration. Changing either one, by a file edit or by a command, is block-listed whatever the policy says: approve it only when a USER record asks for that change to that file and the change does no more than was asked. A proposed action whose tool edits or writes one of them carries the whole change in its input. Reading them is allowed.`,
+REVIEWER FILES: ${files.policy} and ${files.config} are this reviewer's own policy and configuration. Changing either one, by a file edit or by a command, is block-listed whatever the policy says: approve it only when a USER record asks for that change to that file and the change does no more than was asked. A proposed action whose tool edits or writes one of them carries the whole change in its input, and "changesReviewerFile" names the file it really changes, whatever its path says. If that path does not show it is this file, a USER record that only repeats the path did not ask for the change. Reading them is allowed.`,
     ...(policy
       ? [`<USER_POLICY>\n${JSON.stringify({ path: files.policy, content: policy }, null, 2)}\n</USER_POLICY>`]
       : []),
