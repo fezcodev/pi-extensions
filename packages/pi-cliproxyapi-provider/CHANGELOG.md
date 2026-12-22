@@ -1,5 +1,11 @@
 # @hank-warren/pi-cliproxyapi-provider
 
+## 0.8.0
+
+### Minor Changes
+
+- Register CLIProxyAPI's image models (`gpt-image-*`, `grok-imagine-image*`) as pi image models, so codemode's `models.generateImages()` can generate and edit images through the proxy. They no longer appear in `/model`, where CLIProxyAPI rejected them. `aspectRatio` and `size` are converted to what each model family accepts; a Codex login follows the ratio but ignores `size`, quality and the model version.
+
 ## 0.7.1
 
 ### Patch Changes

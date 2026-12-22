@@ -87,6 +87,8 @@ export type ModelsDevCatalog = Record<string, ModelsDevMetadata>;
 // pi 0.99 made ProviderModelConfig a chat | image | classifier union; only chat has compat.
 type ProviderChatModelConfigLike = Extract<ProviderModelConfig, { reasoning: boolean }>;
 
+export type ProviderImageModelConfig = Extract<ProviderModelConfig, { type: "image" }>;
+
 export interface ProviderModelConfigLike {
   id: string;
   name: string;

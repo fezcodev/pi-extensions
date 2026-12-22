@@ -1,5 +1,6 @@
 import type { ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { CpaModel, CpaModelSpec } from "./cpa.ts";
+import { buildImageModel, isImageGenerationModel } from "./images.ts";
 import { findRouteMetadataMatch, type MetadataMatchMethod } from "./matching.ts";
 import { resolveModelWire, type ModelWire } from "./model-api.ts";
 import {
@@ -14,6 +15,7 @@ import type {
   InputModality,
   ModelsDevCatalog,
   ModelsDevMetadata,
+  ProviderImageModelConfig,
   ProviderModelConfigLike,
   ProviderModelOverrides,
 } from "./types.ts";
@@ -51,6 +53,7 @@ export const DEFAULT_CLAUDE_WIRE_FEATURES: ClaudeWireFeatures = {
 };
 
 export interface BuildProviderModelsStats {
+  /** Chat models; image models need no metadata and are counted by `imageModels.length`. */
   total: number;
   enriched: number;
   unmatched: number;
@@ -63,7 +66,9 @@ export interface BuildProviderModelsStats {
 }
 
 export interface BuildProviderModelsResult {
+  /** Chat models. */
   models: ProviderModelConfigLike[];
+  imageModels: ProviderImageModelConfig[];
   stats: BuildProviderModelsStats;
 }
 
@@ -389,7 +394,7 @@ export function buildUnavailableProviderModels(id = "login-required"): ProviderM
 }
 
 export function buildProviderModels(
-  cpaModels: CpaModel[],
+  availableModels: CpaModel[],
   catalog: ModelsDevCatalog,
   aliases: Record<string, string>,
   gpt56ContextWindow: Gpt56ContextWindowMode = "canonical",
@@ -401,6 +406,8 @@ export function buildProviderModels(
   const matchMethods = emptyMatchMethods();
   const unmatchedModelIds: string[] = [];
   let enriched = 0;
+  const imageModels = availableModels.filter((model) => isImageGenerationModel(model.id)).map(buildImageModel);
+  const cpaModels = availableModels.filter((model) => !isImageGenerationModel(model.id));
 
   const models = cpaModels.map((cpaModel) => {
     const match = findRouteMetadataMatch(cpaModel, catalog, aliases, metadataFallbackProvider);
@@ -419,6 +426,7 @@ export function buildProviderModels(
 
   return {
     models,
+    imageModels,
     stats: {
       total: cpaModels.length,
       enriched,

@@ -1,13 +1,17 @@
 import type { RefreshModelsContext } from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import { CPA_IMAGES_API, cpaImages } from "./images.ts";
 import { isClaudeModel } from "./model-api.ts";
 import type { CpaProviderConfig } from "./types.ts";
-import type { ProviderModelConfigLike } from "./types.ts";
+import type { ProviderImageModelConfig, ProviderModelConfigLike } from "./types.ts";
 
-// Narrowed to the chat-model shape this package builds; still assignable to ProviderConfig.
+/** The model shapes this package publishes. */
+export type CpaPublishedModel = ProviderModelConfigLike | ProviderImageModelConfig;
+
+// Narrowed to those shapes; still assignable to ProviderConfig.
 export type CpaProviderConfigInput = Omit<ProviderConfig, "models" | "refreshModels"> & {
-  models: ProviderModelConfigLike[];
-  refreshModels?: (context: RefreshModelsContext) => Promise<ProviderModelConfigLike[]>;
+  models: CpaPublishedModel[];
+  refreshModels?: (context: RefreshModelsContext) => Promise<CpaPublishedModel[]>;
 };
 
 export interface ProviderRegistration {
@@ -67,8 +71,9 @@ export function normalizeProviderModels(
 export function buildProviderRegistration(
   config: CpaProviderConfig,
   models: ProviderModelConfigLike[],
-  refreshModels?: (context: RefreshModelsContext) => Promise<ProviderModelConfigLike[]>,
+  refreshModels?: (context: RefreshModelsContext) => Promise<CpaPublishedModel[]>,
   streamSimple?: ProviderConfig["streamSimple"],
+  imageModels: ProviderImageModelConfig[] = [],
 ): ProviderRegistration {
   return {
     providerName: config.providerName,
@@ -81,7 +86,8 @@ export function buildProviderRegistration(
       apiKey: config.authRequired ? "$CLIPROXYAPI_API_KEY" : "cliproxyapi-no-auth",
       authHeader: config.authRequired && config.authHeader,
       headers: Object.keys(config.headers).length > 0 ? config.headers : undefined,
-      models: normalizeProviderModels(models, config.baseUrl),
+      models: [...normalizeProviderModels(models, config.baseUrl), ...imageModels],
+      images: { [CPA_IMAGES_API]: cpaImages },
       refreshModels,
       ...(streamSimple ? { streamSimple } : {}),
     },

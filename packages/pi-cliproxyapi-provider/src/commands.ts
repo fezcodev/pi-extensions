@@ -127,6 +127,7 @@ function statusText(
     `Models: ${snapshot.built.stats.total} (${snapshot.built.stats.enriched} enriched, ${snapshot.built.stats.unmatched} unmatched, ${snapshot.built.stats.cpaSpecs} with CPA limits${staleSuffix})`,
     `Reasoning models: ${capabilityCount(snapshot, "reasoning")}`,
     `Image-capable models: ${capabilityCount(snapshot, "image")}`,
+    `Image generation models: ${snapshot.built.imageModels.length} (codemode models.generateImages)`,
     `CPA snapshot: ${age(snapshot.cpaUpdatedAt)}`,
     metadataStatusLine(snapshot, metadataStale),
     `GPT-5.6 context window: ${snapshot.gpt56ContextWindow === "full" ? "full (CPA max_context_window, else models.dev)" : "canonical (CPA context_window, else 272000)"}`,

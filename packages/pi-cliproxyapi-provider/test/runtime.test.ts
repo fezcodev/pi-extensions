@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ProviderRuntime } from "../src/runtime.ts";
-import type { CpaProviderConfig } from "../src/types.ts";
+import type { CpaProviderConfig, ProviderModelConfigLike } from "../src/types.ts";
 
 const config: CpaProviderConfig = {
   providerName: "cpa",
@@ -30,7 +30,7 @@ function snapshot(id: string, reasoning = false): any {
     cpaModels: id ? [{ id }] : [],
     metadata: {},
     metadataSource: "builtin",
-    built: { models: id ? [model] : [], stats: { total: id ? 1 : 0, enriched: 0, unmatched: id ? 1 : 0, matchMethods: {}, unmatchedModelIds: id ? [id] : [] } },
+    built: { models: id ? [model] : [], imageModels: [], stats: { total: id ? 1 : 0, enriched: 0, unmatched: id ? 1 : 0, matchMethods: {}, unmatchedModelIds: id ? [id] : [] } },
   };
 }
 
@@ -88,12 +88,12 @@ test("runtime refreshModels re-discovers CPA models and piggybacks stale metadat
 
   const cachedModels = await runtime.refreshModels(refreshContext({ allowNetwork: false }));
   assert.equal(cachedModels[0].id, "cached");
-  assert.equal((cachedModels[0].compat as { supportsStrictMode?: boolean })?.supportsStrictMode, false);
+  assert.equal(((cachedModels[0] as ProviderModelConfigLike).compat as { supportsStrictMode?: boolean })?.supportsStrictMode, false);
 
   const freshModels = await runtime.refreshModels(refreshContext());
   assert.equal(freshModels[0].id, "network-fresh");
   assert.equal(freshModels[0].api, "openai-responses");
-  assert.equal((freshModels[0].compat as { supportsStrictMode?: boolean })?.supportsStrictMode, false);
+  assert.equal(((freshModels[0] as ProviderModelConfigLike).compat as { supportsStrictMode?: boolean })?.supportsStrictMode, false);
 });
 
 test("runtime refreshModels lets Pi publish the returned catalog without competing registration", async () => {
@@ -136,7 +136,7 @@ test("runtime refreshModels normalizes the unavailable fallback after an empty n
   const models = await runtime.refreshModels(refreshContext());
 
   assert.equal(models[0].id, "login-required");
-  assert.equal((models[0].compat as { supportsStrictMode?: boolean })?.supportsStrictMode, false);
+  assert.equal(((models[0] as ProviderModelConfigLike).compat as { supportsStrictMode?: boolean })?.supportsStrictMode, false);
 });
 
 test("runtime refreshModels maps context.force to manual mode and passes signal", async () => {
@@ -236,6 +236,7 @@ test("manual refresh re-publishes when background refreshModels diverged from st
         contextWindow: 128000,
         maxTokens: 16384,
       })),
+      imageModels: [],
       stats: { total: ids.length, enriched: 0, unmatched: ids.length, matchMethods: {}, unmatchedModelIds: ids, cpaSpecs: 0, stale: 0 },
     },
   });

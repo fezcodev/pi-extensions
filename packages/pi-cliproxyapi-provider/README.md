@@ -184,6 +184,28 @@ CLIProxyAPI keeps the state that continuations need in memory. After a restart, 
 
 A continuation can only run on the credential that created its thread. When that credential is disabled, removed, cooling down or out of quota, released CLIProxyAPI versions answer with an ordinary `503` or `429` instead of `thread_not_found`. The main session recovers through pi's automatic retry, after one visible error; a single-shot call such as the Auto Permissions reviewer fails that review. router-for-me/CLIProxyAPI#7611 makes CLIProxyAPI answer `thread_not_found` in that case, so pi replays without an error. That is why the setting is off by default.
 
+## Image generation
+
+Image models in CLIProxyAPI's list (`gpt-image-*` and `grok-imagine-image*`, with or without a routing prefix) are registered as pi image models. They do not appear in `/model`; they run through [codemode](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md#generate-images), so ask pi for an image or call one from a script:
+
+```js
+const result = await models.generateImages(
+  { provider: "cpa", id: "gpt-image-2.6" },
+  { input: [{ type: "text", text: "A red fox in the snow, watercolor" }] },
+  { aspectRatio: "16:9" },
+);
+if (result.stopReason !== "stop") return result.errorMessage;
+for (const block of result.output) if (block.type === "image") image(block);
+```
+
+Add image blocks to `input` to edit them or use them as references. The package posts to `/v1/images/generations`, or to `/v1/images/edits` when `input` has images. It never retries on its own, because a failed request may already have been billed.
+
+- **GPT Image** takes any ratio from 1:3 to 3:1, and `1K`, `2K` or `4K`. The package converts them to the pixel size the API expects.
+- **GPT Image through a Codex login** ignores the pixel size, the quality and the model version: ChatGPT's backend answers every `gpt-image-*` id with `gpt-image-2-codex`, at about 1.5 megapixels. It does follow a ratio stated in the prompt, so the package adds `aspectRatio` there too. `size` has no effect on this route.
+- **Grok** takes `1:1`, `16:9`, `9:16`, `20:9`, `9:20`, `4:3`, `3:4`, `3:2` or `2:3`, and `1K` or `2K`. The package rejects other values, which CLIProxyAPI would silently replace.
+
+Costs use OpenAI's token rates for GPT Image 2 and later, and the cost xAI reports for Grok.
+
 ## Metadata aliases
 
 Aliases affect metadata only. The package still sends the original CLIProxyAPI model ID to the proxy.
@@ -268,7 +290,7 @@ Two catalogs fill in what CPA does not publish — cost always, and names, modal
 
 On a pi whose `@earendil-works/pi-ai` does not export `providers/all` — an older release, or a future one that renames it — the read fails soft: the seed is empty, one warning is logged, and every model renders with pi's bare defaults until that first models.dev fetch lands, exactly as it would with no seed at all. Nothing else changes, and upgrading pi closes the gap.
 
-Matching a CLIProxyAPI model id to a catalog entry is identity-first: an explicit alias wins, then an exact id, then a canonical `owned_by` such as `openai`, compared punctuation-insensitively within that owner's provider (Devin's `gpt-5-6-sol` → `openai/gpt-5.6-sol`; CLIProxyAPI's `moonshot` and `zhipu` owners map to `moonshotai` and `zhipuai`), then a provider hint embedded in a noncanonical owner (`feedmob-opencode-go` → `opencode-go`, while `ken-team-litellm` implies no upstream), then a unique normalized suffix. Only if all of that is unresolved does the configured `metadataFallbackProvider` apply, and only when that provider has exactly one normalized match. A prefixed id that still matches nothing is retried as its base id. A models.dev limit of `0` (image-generation models) counts as unknown. Legacy flat caches without source-provider identity are ignored in favour of the seed until a refresh replaces them. Aliases are metadata-only: the registered pi model keeps the original CLIProxyAPI id so requests still route through the proxy correctly.
+Matching a CLIProxyAPI model id to a catalog entry is identity-first: an explicit alias wins, then an exact id, then a canonical `owned_by` such as `openai`, compared punctuation-insensitively within that owner's provider (Devin's `gpt-5-6-sol` → `openai/gpt-5.6-sol`; CLIProxyAPI's `moonshot` and `zhipu` owners map to `moonshotai` and `zhipuai`), then a provider hint embedded in a noncanonical owner (`feedmob-opencode-go` → `opencode-go`, while `ken-team-litellm` implies no upstream), then a unique normalized suffix. Only if all of that is unresolved does the configured `metadataFallbackProvider` apply, and only when that provider has exactly one normalized match. A prefixed id that still matches nothing is retried as its base id. A models.dev limit of `0` (media models) counts as unknown. Legacy flat caches without source-provider identity are ignored in favour of the seed until a refresh replaces them. Aliases are metadata-only: the registered pi model keeps the original CLIProxyAPI id so requests still route through the proxy correctly.
 
 API routing follows from the same decision. The provider defaults to OpenAI Completions for its mixed catalog; Codex-served GPT models (pi's `openai-codex` catalog, falling back to the GPT-5.5/GPT-5.6/GPT-6 id patterns) take a model-level Responses override because pi's token and cost accounting needs their Responses usage shape; and Claude models take an Anthropic Messages override because CLIProxyAPI proxies Anthropic upstreams at `/v1/messages` with signed thinking blocks intact, while the Chat Completions shape can represent neither those signatures nor per-turn thinking effort — so Claude routed through it loses reasoning continuity across a multi-turn tool loop. Those models also publish `forceAdaptiveThinking`, matching pi's native Claude definitions. Every registered model publishes `sendSessionAffinityHeaders`, so pi sends session-affinity headers on every turn and CLIProxyAPI pins credential affinity, session continuity and date reminders to the pi session instead of hashing message contents or thread deltas. Gemini models (any id whose base starts with `gemini-`, on any route: Devin's `devin/gemini-*`, Antigravity, AI Studio, Vertex) take a Responses override for the same reason as Claude. Gemini signs its reasoning and expects the signature back alongside later tool calls. CLIProxyAPI returns it as a Responses reasoning item's `encrypted_content`, which pi replays, but its Chat Completions output has no field for it; on that path a Devin Gemini conversation reaches a state where every turn completes with billed output and no content. A session that already reached that state stays broken after the switch, because its history holds no signatures to send. Both initial registration and dynamic refreshes publish the same materialised model definitions.
 

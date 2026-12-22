@@ -27,7 +27,7 @@ const catalog: ModelsDevCatalog = {
     cost: { input: 4, output: 20 },
   },
   "moonshotai/kimi-k3": { id: "kimi-k3", sourceProvider: "moonshotai", name: "Kimi K3", limit: { context: 1048576, output: 32768 } },
-  "openai/gpt-image-2": { id: "gpt-image-2", sourceProvider: "openai", name: "GPT Image 2", limit: { context: 0, output: 0 }, cost: { input: 5, output: 30 } },
+  "openai/sora-2": { id: "sora-2", sourceProvider: "openai", name: "Sora 2", limit: { context: 0, output: 0 }, cost: { input: 5, output: 30 } },
 };
 
 test("an account-pinned prefix reuses the base model's metadata", () => {
@@ -132,7 +132,7 @@ test("CPA's template filler effort list is ignored, so a non-reasoning model sta
 });
 
 test("a models.dev limit of 0 counts as unknown rather than a 0-token window", () => {
-  for (const id of ["gpt-image-2", "plus/gpt-image-2"]) {
+  for (const id of ["sora-2", "plus/sora-2"]) {
     const [model] = buildProviderModels([{ id, owned_by: "openai" }], catalog, {}).models;
     assert.equal(model.contextWindow, PI_MODEL_DEFAULTS.contextWindow, id);
     assert.equal(model.maxTokens, PI_MODEL_DEFAULTS.maxTokens, id);

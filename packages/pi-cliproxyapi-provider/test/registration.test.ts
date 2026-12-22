@@ -28,7 +28,7 @@ test("uses environment API key placeholder when auth is required", () => {
   assert.equal(registration.providerName, "cpa");
   assert.equal(registration.config.apiKey, "$CLIPROXYAPI_API_KEY");
   assert.equal(registration.config.authHeader, true);
-  assert.deepEqual(registration.config.models?.[0]?.compat, {
+  assert.deepEqual((registration.config.models[0] as ProviderModelConfigLike).compat, {
     supportsDeveloperRole: true,
     supportsStrictMode: false,
     sendSessionAffinityHeaders: true,
@@ -59,7 +59,7 @@ test("disables strict mode without changing an explicit Responses API", () => {
     compat: { supportsStrictMode: true },
   }]);
 
-  assert.deepEqual(registration.config.models?.[0]?.compat, {
+  assert.deepEqual((registration.config.models[0] as ProviderModelConfigLike).compat, {
     supportsStrictMode: false,
     sendSessionAffinityHeaders: true,
   });
@@ -102,7 +102,7 @@ test("adds the Anthropic adaptive thinking compat flag to Claude models only whi
     { ...claudeModel("not-claude-opus"), api: undefined },
   ]);
 
-  const models = registration.config.models ?? [];
+  const models = registration.config.models as ProviderModelConfigLike[];
   assert.deepEqual(models[0]?.compat, {
     supportsStrictMode: false,
     sendSessionAffinityHeaders: true,
@@ -131,7 +131,7 @@ test("keeps per-turn effort that the provider model already carries", () => {
     claudeModel("claude-opus-5-5", { supportsMidConvoEffort: true } as ProviderModelConfigLike["compat"]),
   ]);
 
-  assert.deepEqual(registration.config.models?.[0]?.compat, {
+  assert.deepEqual((registration.config.models[0] as ProviderModelConfigLike).compat, {
     supportsMidConvoEffort: true,
     supportsStrictMode: false,
     forceAdaptiveThinking: true,
@@ -165,7 +165,7 @@ test("preserves a pre-existing per-model compat value on Claude models", () => {
     claudeModel("claude-opus-4-6", { supportsLongCacheRetention: true, supportsStrictMode: true }),
   ]);
 
-  assert.deepEqual(registration.config.models?.[0]?.compat, {
+  assert.deepEqual((registration.config.models[0] as ProviderModelConfigLike).compat, {
     supportsLongCacheRetention: true,
     supportsStrictMode: false,
     forceAdaptiveThinking: true,
