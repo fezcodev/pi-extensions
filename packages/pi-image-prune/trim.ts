@@ -77,7 +77,10 @@ export function selectImages(items: readonly Item[], policy: TrimPolicy, baseByt
 		}
 
 		if (bytes > policy.maxBytes) {
-			for (let k = 0; k < kept.length && bytes > policy.targetBytes; ) {
+			// An image that just crossed the limit has not reached the model yet: older images go
+			// first, and it goes only if the request is still over the limit without them.
+			const protect = item.kind === "image" ? 1 : 0;
+			for (let k = 0; k < kept.length - protect && bytes > policy.targetBytes; ) {
 				// Dropping an image no bigger than its placeholder would not shrink the request.
 				if (kept[k].bytes <= leftBehind) {
 					k++;
@@ -85,6 +88,7 @@ export function selectImages(items: readonly Item[], policy: TrimPolicy, baseByt
 				}
 				drop(kept.splice(k, 1)[0]);
 			}
+			if (protect && bytes > policy.maxBytes) drop(kept.pop() as { ordinal: number; bytes: number });
 		}
 	}
 
