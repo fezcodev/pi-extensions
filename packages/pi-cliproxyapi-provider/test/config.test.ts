@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  globalConfigPath,
   mergeConfigLayers,
   DEFAULT_CONFIG,
   projectConfigPath,
@@ -9,7 +10,7 @@ import {
   saveModelOverride,
 } from "../src/config.ts";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 test("merges defaults, global config, project config, and environment overrides", () => {
@@ -183,6 +184,18 @@ test("model override saves target the project layer and preserve global provenan
     });
   } finally {
     await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("the global config lies in pi's agent folder", () => {
+  const agentDir = process.env.PI_CODING_AGENT_DIR;
+  try {
+    process.env.PI_CODING_AGENT_DIR = "/srv/other-agent";
+    assert.equal(globalConfigPath(), "/srv/other-agent/pi-cliproxyapi-provider/config.json");
+    delete process.env.PI_CODING_AGENT_DIR;
+    assert.equal(globalConfigPath(), join(homedir(), ".pi", "agent", "pi-cliproxyapi-provider", "config.json"));
+  } finally {
+    process.env.PI_CODING_AGENT_DIR = agentDir;
   }
 });
 

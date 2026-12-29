@@ -1,5 +1,11 @@
 # @hank-warren/pi-cliproxyapi-provider
 
+## 0.8.1
+
+### Patch Changes
+
+- Read and write the global config in pi's agent directory, so `PI_CODING_AGENT_DIR` and `--agent-dir` apply to it. Nothing changes for the default `~/.pi/agent`.
+
 ## 0.8.0
 
 ### Minor Changes
