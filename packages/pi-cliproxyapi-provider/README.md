@@ -46,6 +46,8 @@ It writes global connection/auth config to:
 ~/.pi/agent/pi-cliproxyapi-provider/config.json
 ```
 
+With another agent directory (`PI_CODING_AGENT_DIR` or `--agent-dir`), the file is in that one.
+
 Environment variables override config:
 
 ```text

@@ -164,10 +164,12 @@ test("manual refresh uses the active model registry credential", async () => {
 
 test("extension registers placeholder provider when global config is invalid", async () => {
   const scratchHome = process.env.HOME!;
+  const scratchAgentDir = process.env.PI_CODING_AGENT_DIR;
   const home = await mkdtemp(join(scratchHome, "pi-cpa-extension-home-"));
 
   try {
     process.env.HOME = home;
+    process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
     await withTempCwd(async () => {
       const configDir = join(home, ".pi", "agent", "pi-cliproxyapi-provider");
       await mkdir(configDir, { recursive: true });
@@ -187,6 +189,7 @@ test("extension registers placeholder provider when global config is invalid", a
     });
   } finally {
     process.env.HOME = scratchHome;
+    process.env.PI_CODING_AGENT_DIR = scratchAgentDir;
     await rm(home, { recursive: true, force: true });
   }
 });

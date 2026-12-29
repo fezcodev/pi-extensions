@@ -1,3 +1,4 @@
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -27,7 +28,7 @@ export const DEFAULT_CONFIG: CpaProviderConfig = {
 };
 
 export function globalConfigPath(): string {
-  return join(homedir(), ".pi", "agent", "pi-cliproxyapi-provider", "config.json");
+  return join(getAgentDir(), "pi-cliproxyapi-provider", "config.json");
 }
 
 export function projectConfigPath(cwd: string): string {
