@@ -588,7 +588,7 @@ describe("subagent execution context", () => {
 });
 
 describe("evidence pruning", () => {
-	const caps = { toolRecordMaxChars: 120, assistantRecordMaxChars: 140, compactionRecordMaxChars: 160, scriptRecordMaxChars: 0, nestedRecordMaxChars: 0, toolOutputMaxChars: 0 };
+	const caps = { toolRecordMaxChars: 120, assistantRecordMaxChars: 140, scriptRecordMaxChars: 0, nestedRecordMaxChars: 0, toolOutputMaxChars: 0 };
 
 	test("truncateEvidenceText keeps head and tail with an explicit marker and is deterministic", async () => {
 		const { truncateEvidenceText } = await import("../review.ts");
@@ -618,7 +618,7 @@ describe("evidence pruning", () => {
 		}
 	});
 
-	test("caps apply to tool, assistant, and compaction records but never to user records", () => {
+	test("caps apply to tool records and mid-turn assistant text but never to user records or compaction summaries", () => {
 		const longUser = `u${"x".repeat(400)}`;
 		const longAssistant = `a${"y".repeat(400)}`;
 		const longCommand = `git commit -m start ${"z".repeat(400)} && git push`;
@@ -640,8 +640,7 @@ describe("evidence pruning", () => {
 		];
 		const records = collectReviewEvidence(entries, undefined, [], caps);
 		const [compaction, user, assistant, tool] = records;
-		assert.ok(compaction.text.includes("…[truncated"));
-		assert.ok(compaction.text.length <= 160 + 40);
+		assert.equal(compaction.text, `COMPACTION SUMMARY: s${"w".repeat(400)}`);
 		assert.equal(user.text, `USER: ${longUser}`);
 		assert.ok(assistant.text.startsWith("ASSISTANT: a"));
 		assert.ok(assistant.text.includes("…[truncated"));
@@ -652,6 +651,24 @@ describe("evidence pruning", () => {
 		// Same entries without caps stay verbatim (back-compat default).
 		const uncapped = collectReviewEvidence(entries);
 		assert.ok(uncapped[3].text.length > tool.text.length);
+	});
+
+	test("assistant messages that end a turn stay whole, so a short reply keeps what it answers", () => {
+		const proposal = `Two PRs are open. ${"p".repeat(300)} I'd delete /srv/samples.sqlite. ${"q".repeat(300)} Want me to?`;
+		const status = `CI passed. ${"s".repeat(300)} Say the word.`;
+		const entries = [
+			{ id: "a1", type: "message", message: { role: "assistant", content: [{ type: "text", text: proposal }] } },
+			{ id: "n1", type: "custom_message", customType: "ad-process:notification", content: "gh pr checks exited with code 0" },
+			{ id: "a2", type: "message", message: { role: "assistant", content: [{ type: "thinking", thinking: "" }, { type: "text", text: status }] } },
+			{ id: "u1", type: "message", message: { role: "user", content: "yes, clean up the old" } },
+		];
+		const records = collectReviewEvidence(entries, undefined, [], caps);
+		assert.deepEqual(records.map((record) => record.text), [
+			`ASSISTANT: ${proposal}`,
+			"CUSTOM ad-process:notification: gh pr checks exited with code 0",
+			`ASSISTANT: ${status}`,
+			"USER: yes, clean up the old",
+		]);
 	});
 
 	test("truncated record text is stable across re-collections (lineage safety)", () => {
@@ -677,7 +694,6 @@ describe("evidence pruning", () => {
 		assert.deepEqual(DEFAULT_EVIDENCE_CAPS, {
 			toolRecordMaxChars: 500,
 			assistantRecordMaxChars: 1000,
-			compactionRecordMaxChars: 4000,
 			scriptRecordMaxChars: 8000,
 			nestedRecordMaxChars: 2000,
 			toolOutputMaxChars: 1500,
@@ -748,7 +764,7 @@ describe("evidence pruning", () => {
 				content: "process proc_1 exited with code 0",
 			},
 		];
-		const caps = { toolRecordMaxChars: 500, assistantRecordMaxChars: 1000, compactionRecordMaxChars: 4000, scriptRecordMaxChars: 8000, nestedRecordMaxChars: 2000, toolOutputMaxChars: 0 };
+		const caps = { toolRecordMaxChars: 500, assistantRecordMaxChars: 1000, scriptRecordMaxChars: 8000, nestedRecordMaxChars: 2000, toolOutputMaxChars: 0 };
 
 		const records = collectReviewEvidence(branch, undefined, [], caps, ["task-objective"]);
 		assert.equal(records.length, 2);
@@ -783,7 +799,7 @@ describe("evidence pruning", () => {
 			[{ id: "anchor1", type: "custom_message", customType: "task-objective", display: true, content: objective }],
 			undefined,
 			[],
-			{ toolRecordMaxChars: 20, assistantRecordMaxChars: 20, compactionRecordMaxChars: 20, scriptRecordMaxChars: 20, nestedRecordMaxChars: 20, toolOutputMaxChars: 0 },
+			{ toolRecordMaxChars: 20, assistantRecordMaxChars: 20, scriptRecordMaxChars: 20, nestedRecordMaxChars: 20, toolOutputMaxChars: 0 },
 			["task-objective"],
 		);
 		assert.equal(records.length, 1);

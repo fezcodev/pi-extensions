@@ -41,9 +41,10 @@ export interface ReviewEvidenceRecord {
 }
 
 /**
- * Per-record character caps applied at evidence-record creation. User-source
- * records are never truncated (they are the only records that can authorize
- * or constrain), and the latest proposed action is never truncated. A cap of
+ * Per-record character caps applied at evidence-record creation. Never
+ * truncated: user-source records (the only ones that can authorize or
+ * constrain), an assistant message that ends its turn (what the user's reply
+ * answers), compaction summaries, and the latest proposed action. A cap of
  * 0 disables truncation for that record kind. Truncation is a deterministic
  * pure function of the stable source text, so record text is identical on
  * every re-collection and the reviewer lineage delta/cache machinery is
@@ -51,8 +52,8 @@ export interface ReviewEvidenceRecord {
  */
 export interface EvidenceCaps {
   toolRecordMaxChars: number;
+  /** Assistant text sent alongside tool calls, and messages from other agents. */
   assistantRecordMaxChars: number;
-  compactionRecordMaxChars: number;
   /** SCRIPT records: the source of a scripting call such as codemode. */
   scriptRecordMaxChars: number;
   /** A TOOL record that also lists the calls its tool made. */
@@ -64,7 +65,6 @@ export interface EvidenceCaps {
 export const DEFAULT_EVIDENCE_CAPS: EvidenceCaps = {
   toolRecordMaxChars: 500,
   assistantRecordMaxChars: 1000,
-  compactionRecordMaxChars: 4000,
   scriptRecordMaxChars: 8000,
   nestedRecordMaxChars: 2000,
   toolOutputMaxChars: 1500,
@@ -631,7 +631,6 @@ export function collectReviewEvidence(
 ): ReviewEvidenceRecord[] {
   const capAssistant = (text: string): string => truncateEvidenceText(text, caps?.assistantRecordMaxChars ?? 0);
   const capTool = (text: string): string => truncateEvidenceText(text, caps?.toolRecordMaxChars ?? 0);
-  const capCompaction = (text: string): string => truncateEvidenceText(text, caps?.compactionRecordMaxChars ?? 0);
   const capScript = (text: string): string => truncateEvidenceText(text, caps?.scriptRecordMaxChars ?? 0);
   const capNested = (text: string): string => truncateEvidenceText(text, caps?.nestedRecordMaxChars ?? 0);
   const outputMaxChars = caps?.toolOutputMaxChars ?? 0;
@@ -717,7 +716,7 @@ export function collectReviewEvidence(
       records.push({
         key: evidenceKey(entryId, 0, "compaction"),
         source: "assistant",
-        text: capCompaction(`COMPACTION SUMMARY: ${candidate.summary}`),
+        text: `COMPACTION SUMMARY: ${candidate.summary}`,
       });
       continue;
     }
@@ -746,6 +745,9 @@ export function collectReviewEvidence(
     }
     if (role !== "user" && role !== "assistant") continue;
     const blocks = messageBlocks(candidate.message.content);
+    // Decided from the message alone, so its record never changes once a reviewer has seen it.
+    const midTurn = role === "assistant"
+      && blocks.some((part) => (part as { type?: unknown } | null)?.type === "toolCall");
 
     for (let blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
       const part = blocks[blockIndex];
@@ -757,7 +759,7 @@ export function collectReviewEvidence(
         }
         if (text.length > 0) {
           const line = `${role.toUpperCase()}: ${text}`;
-          records.push({ key: evidenceKey(entryId, blockIndex, role), source: role, text: role === "assistant" ? capAssistant(line) : line });
+          records.push({ key: evidenceKey(entryId, blockIndex, role), source: role, text: midTurn ? capAssistant(line) : line });
         }
         continue;
       }
