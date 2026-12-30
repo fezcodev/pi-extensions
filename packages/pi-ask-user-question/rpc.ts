@@ -31,11 +31,11 @@ function previews(question: Question): string {
 		.join("");
 }
 
-/** The options a typed "1, 3" (or their labels) names, or undefined when any part names none. */
+/** The options a typed "1, 3" (or their labels) names, or undefined when any part names none. Row numbers win: the title asks for them. */
 function namedOptions(text: string, labels: string[]): string[] | undefined {
 	const named = text.split(",").map((part) => {
 		const token = part.trim();
-		return labels.find((label) => label === token) ?? (/^\d+\.?$/.test(token) ? labels[Number.parseInt(token, 10) - 1] : undefined);
+		return (/^\d+\.?$/.test(token) ? labels[Number.parseInt(token, 10) - 1] : undefined) ?? labels.find((label) => label === token);
 	});
 	return named.every((label) => label !== undefined) ? named : undefined;
 }

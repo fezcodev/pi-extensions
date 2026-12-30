@@ -28,14 +28,14 @@ import { ASK_USER_AVAILABILITY_EVENT } from "./events.ts";
 import { TOOL_NAME } from "./tool/schema.ts";
 
 /**
- * Whether a person can answer in this session. Over RPC two sessions say no
- * through their environment: a subagent child (`PI_SUBAGENT_CHILD=1`, set by
- * pi-agents and pi-subagents), and one whose host answers every dialog by itself
- * (`PI_AUTO_PERMISSIONS_UNATTENDED=1`), where an answer would pass for the user's.
+ * Whether this session may put questions to a person. A subagent child over RPC
+ * may not, and says so with `PI_SUBAGENT_CHILD=1` (set by pi-agents and
+ * pi-subagents). An unattended session keeps the tool, which refuses the call:
+ * without it, plan mode would ask the same host through its own question tool.
  */
 export function canReachHuman(ctx: Pick<ExtensionContext, "hasUI" | "mode">, env: NodeJS.ProcessEnv = process.env): boolean {
 	if (!ctx.hasUI) return false;
-	return ctx.mode !== "rpc" || (env.PI_SUBAGENT_CHILD !== "1" && env.PI_AUTO_PERMISSIONS_UNATTENDED !== "1");
+	return ctx.mode !== "rpc" || env.PI_SUBAGENT_CHILD !== "1";
 }
 
 /**

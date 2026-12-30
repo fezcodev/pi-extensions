@@ -102,6 +102,7 @@ test("a questionnaire is walked one dialog at a time and returns the terminal's 
 
 	assert.deepEqual(result.details, {
 		cancelled: false,
+		rpc: true,
 		answers: [
 			{ questionIndex: 0, question: "Which database?", answer: "SQLite", custom: false, preview: "```\nfile.db\n```" },
 			{ questionIndex: 1, question: "Which checks?", answer: "Lint, Tests", custom: false, selected: ["Lint", "Tests"] },
@@ -134,6 +135,8 @@ test("text a client returns in place of a row is a typed answer, never a guessed
 	assert.deepEqual(await answer(database, "2"), ["2", true, undefined], "a bare number may be the answer itself");
 	assert.deepEqual(await answer(database, "SQLite"), ["SQLite", false, undefined], "an option's own label is that option");
 	assert.deepEqual(await answer(checks, "3, 1"), ["Lint, Tests", false, ["Lint", "Tests"]], "the dialog asks for numbers here");
+	const versions = { ...checks, options: ["2", "3", "4"].map((label) => ({ label, description: "" })) };
+	assert.deepEqual(await answer(versions, "1, 3"), ["2, 4", false, ["2", "4"]], "row numbers win over labels that are numbers");
 	assert.deepEqual(await answer(checks, "Types"), ["Types", false, ["Types"]]);
 	assert.deepEqual(await answer(checks, "1, 9"), ["1, 9", true, ["1, 9"]], "a number that names no row is text");
 });
@@ -228,29 +231,40 @@ afterEach(() => {
 	delete process.env.PI_AUTO_PERMISSIONS_UNATTENDED;
 });
 
-test("an RPC session that no person answers never has the tool, and never opens a dialog", async () => {
+function reconciled(ctx: { hasUI: boolean; mode: string }) {
+	let active = ["bash", TOOL_NAME];
+	const available: unknown[] = [];
+	const pi = {
+		getActiveTools: () => active,
+		setActiveTools: (next: string[]) => { active = next; },
+		events: { emit: (_channel: string, payload: { available: boolean }) => available.push(payload.available) },
+	};
+	reconcileTool(pi as never, ctx as never);
+	return { active, available };
+}
+
+test("a subagent child over RPC never has the tool, and never opens a dialog", async () => {
 	const rpc = { hasUI: true, mode: "rpc" } as const;
 	assert.equal(canReachHuman(rpc, {}), true, "a person's own RPC client");
 	assert.equal(canReachHuman({ hasUI: true, mode: "tui" }, { PI_SUBAGENT_CHILD: "1" }), true, "the terminal is unchanged");
 
-	for (const marker of ["PI_SUBAGENT_CHILD", "PI_AUTO_PERMISSIONS_UNATTENDED"]) {
-		process.env[marker] = "1";
-		let active = ["bash", TOOL_NAME];
-		const available: unknown[] = [];
-		const pi = {
-			getActiveTools: () => active,
-			setActiveTools: (next: string[]) => { active = next; },
-			events: { emit: (_channel: string, payload: { available: boolean }) => available.push(payload.available) },
-		};
-		assert.equal(reconcileTool(pi as never, rpc as never), false);
-		assert.deepEqual(active, ["bash"], `${marker} strips the tool`);
-		assert.deepEqual(available, [false]);
+	process.env.PI_SUBAGENT_CHILD = "1";
+	assert.deepEqual(reconciled(rpc), { active: ["bash"], available: [false] });
 
-		// The backstop, should a call reach the tool anyway.
-		const h = rpcHarness([]);
-		const result = await h.ask([database]);
-		assert.equal(result.details.error, "no_ui");
-		assert.deepEqual([h.dialogs.length, h.emitted.length], [0, 0], "nothing is asked or announced");
-		delete process.env[marker];
-	}
+	// The backstop, should a call reach the tool anyway.
+	const h = rpcHarness([]);
+	const result = await h.ask([database]);
+	assert.equal(result.details.error, "no_ui");
+	assert.deepEqual([h.dialogs.length, h.emitted.length], [0, 0], "nothing is asked or announced");
+});
+
+test("an unattended RPC session keeps the tool, so plan mode adds no fallback, but a call asks nothing", async () => {
+	process.env.PI_AUTO_PERMISSIONS_UNATTENDED = "1";
+	assert.deepEqual(reconciled({ hasUI: true, mode: "rpc" }), { active: ["bash", TOOL_NAME], available: [true] });
+
+	const h = rpcHarness([]);
+	const result = await h.ask([database]);
+	assert.equal(result.details.error, "no_custom_ui");
+	assert.match(result.content[0].text, /do NOT treat this as a decline/);
+	assert.deepEqual([h.dialogs.length, h.emitted.length], [0, 0], "nothing is asked or announced");
 });

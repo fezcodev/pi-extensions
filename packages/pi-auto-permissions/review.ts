@@ -438,9 +438,11 @@ function askedQuestion(questions: readonly DialogQuestion[], index: unknown, tex
 
 function confirmedDialogAnswers(details: unknown, callArguments?: unknown): string[] {
   if (!details || typeof details !== "object" || Array.isArray(details)) return [];
-  const record = details as { answers?: unknown; cancelled?: unknown; error?: unknown };
+  const record = details as { answers?: unknown; cancelled?: unknown; error?: unknown; rpc?: unknown };
   if (record.cancelled !== false) return [];
   if (record.error !== undefined) return [];
+  // Given in an RPC client, maybe by another agent. The mark outlives the mode: the session may be resumed in a terminal.
+  if (record.rpc !== undefined) return [];
   if (!Array.isArray(record.answers)) return [];
 
   const questions = dialogQuestions(callArguments);

@@ -149,6 +149,11 @@ export function registerTool(pi: ExtensionAPI): void {
 				});
 			}
 
+			// The host answers every dialog by itself, and that would pass for the user's answer.
+			if (ctx.mode === "rpc" && process.env.PI_AUTO_PERMISSIONS_UNATTENDED === "1") {
+				return buildToolResult(ERROR_NO_CUSTOM_UI, { answers: [], cancelled: true, error: "no_custom_ui" });
+			}
+
 			const session = new QuestionnaireSession(typed);
 			if (signal?.aborted) return buildResponse(session.cancelledResult(), typed);
 
@@ -185,7 +190,7 @@ export function registerTool(pi: ExtensionAPI): void {
 					early?.(questionnaire);
 					const result = await questionnaire.run();
 					settled = true;
-					return buildResponse(result, typed);
+					return buildResponse({ ...result, rpc: true }, typed);
 				}
 
 				// NOT an overlay. An overlay is composited over the bottom rows of the

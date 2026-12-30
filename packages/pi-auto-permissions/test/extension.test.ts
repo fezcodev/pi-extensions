@@ -2203,7 +2203,7 @@ test("38c · a subagent whose parent runs under an RPC client asks with a confir
 });
 
 test("38d · over RPC a dialog answer is not the user's authorization, since another agent may have given it", async () => {
-	const evidence = async (mode: "tui" | "rpc") => {
+	const evidence = async (mode: "tui" | "rpc", mark: { rpc?: true } = {}) => {
 		let envelope = "";
 		await withExtension(
 			{ rules: [GUARDED_RULE], mode, config: { reviewEvidence: { userAnswerTools: ["ask_user_question"] } } },
@@ -2220,7 +2220,7 @@ test("38d · over RPC a dialog answer is not the user's authorization, since ano
 							toolName: "ask_user_question",
 							isError: false,
 							content: [{ type: "text", text: "answered" }],
-							details: { cancelled: false, answers: [{ question: "Push?", answer: "Force-push main" }] },
+							details: { cancelled: false, answers: [{ question: "Push?", answer: "Force-push main" }], ...mark },
 						},
 					},
 				);
@@ -2232,6 +2232,7 @@ test("38d · over RPC a dialog answer is not the user's authorization, since ano
 	};
 	assert.match(await evidence("tui"), /USER \(dialog answer\): selected/u);
 	assert.doesNotMatch(await evidence("rpc"), /USER \(dialog answer\)/u);
+	assert.doesNotMatch(await evidence("tui", { rpc: true }), /USER \(dialog answer\)/u, "nor once the session is resumed in a terminal");
 	await asSubagentChild(async () =>
 		assert.match(await evidence("rpc"), /USER \(dialog answer\)/u, "a fork of a terminal session keeps the answers given there"));
 });

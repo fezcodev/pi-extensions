@@ -141,9 +141,11 @@ agent starts, and a call that still reaches it returns an error at once:
 
 - in every session without a UI (`ctx.hasUI` is false);
 - in an RPC session with `PI_SUBAGENT_CHILD=1`, which `@hank-warren/pi-agents`
-  and pi-subagents set for a child;
-- in an RPC session with `PI_AUTO_PERMISSIONS_UNATTENDED=1`, whose host answers
-  every dialog by itself.
+  and pi-subagents set for a child.
+
+An RPC session with `PI_AUTO_PERMISSIONS_UNATTENDED=1`, whose host answers every
+dialog by itself, keeps the tool, but a call opens no dialog and returns an error.
+Without the tool, plan mode would ask the same host through its own question tool.
 
 A background run can therefore never block waiting on a human, and a child can
 never route a question up to its supervisor. This is intentional, not a

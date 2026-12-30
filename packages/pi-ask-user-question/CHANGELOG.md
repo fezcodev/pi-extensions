@@ -4,7 +4,7 @@
 
 ### Minor Changes
 
-- be6bed0: `ask_user_question` works in RPC clients such as T3 Code: one plain dialog per question, with single and multi select, typed answers, and the same result as the terminal. Subagent children and unattended sessions never get the tool over RPC.
+- be6bed0: `ask_user_question` works in RPC clients such as T3 Code: one plain dialog per question, with single and multi select, typed answers, and the same result as the terminal. Over RPC, subagent children never get the tool, and in an unattended session it returns an error instead of asking.
 
 ## 0.9.0
 

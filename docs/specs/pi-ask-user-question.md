@@ -349,9 +349,12 @@ Idempotent; leaves sibling tools untouched.
 
 **Amended (RPC clients).** `hasUI` is true in every RPC session, also in a
 pi-agents child, so the condition is now `canReachHuman(ctx)`: `hasUI`, and over
-RPC neither `PI_SUBAGENT_CHILD=1` nor `PI_AUTO_PERMISSIONS_UNATTENDED=1`. The
-second marks a host that answers every dialog by itself, whose answers would pass
-for the user's. The same check guards `execute`.
+RPC no `PI_SUBAGENT_CHILD=1`. The same check guards `execute`. With
+`PI_AUTO_PERMISSIONS_UNATTENDED=1` the host answers every dialog by itself, and
+its answers would pass for the user's. There the tool stays active, so that plan
+mode does not add its own question tool, and `execute` returns `no_custom_ui`.
+An answer given over RPC carries `details.rpc = true`; pi-auto-permissions never
+counts it as the user's authorization.
 
 ## 8. Events
 
