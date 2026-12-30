@@ -23,6 +23,8 @@ export interface CpaProviderConfig {
   baseUrl: string;
   authRequired: boolean;
   authHeader: boolean;
+  /** Where the key comes from without `/login`: `!command` or `$NAME`, resolved by pi. Never the key itself. */
+  apiKey?: string;
   headers: Record<string, string>;
   modelsDevEnabled: boolean;
   metadataFallbackProvider: string | null;

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { anthropicBaseUrl, buildProviderRegistration } from "../src/registration.ts";
+import { DEFAULT_CONFIG } from "../src/config.ts";
 import type { ProviderModelConfigLike } from "../src/types.ts";
 
 test("uses environment API key placeholder when auth is required", () => {
@@ -34,6 +35,12 @@ test("uses environment API key placeholder when auth is required", () => {
     sendSessionAffinityHeaders: true,
   });
   assert.equal(registration.config.oauth, undefined);
+});
+
+test("pi gets the command or variable that the config names for the key", () => {
+  const base = { ...DEFAULT_CONFIG, apiKey: "!jq -r .cpa keys.json" };
+  assert.equal(buildProviderRegistration(base, []).config.apiKey, "!jq -r .cpa keys.json");
+  assert.equal(buildProviderRegistration({ ...base, authRequired: false }, []).config.apiKey, "cliproxyapi-no-auth");
 });
 
 test("disables strict mode without changing an explicit Responses API", () => {
