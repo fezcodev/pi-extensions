@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { appendFastShadowRecord, buildFastShadowRecord } from "../fast-shadow-log.ts";
+import { evaluateFastScores, FAST_FLAG_NAMES, type FastFlagName } from "../fast-reviewer.ts";
+import { appendFastShadowRecord, buildFastActiveRecord, buildFastShadowRecord } from "../fast-shadow-log.ts";
 import { scratchDir } from "./support/temp-dir.ts";
 
 test("buildFastShadowRecord marks falseApprove only when fast would approve a non-approved guardian verdict", () => {
@@ -41,6 +42,24 @@ test("buildFastShadowRecord marks falseApprove only when fast would approve a no
 		guardian: { decision: "failed", reason: "timeout" },
 	});
 	assert.equal(missedFailed.falseApprove, true);
+});
+
+test("an active record names a stop exactly when the gate escalates", () => {
+	const config = { model: "gpt-6-luna", minApprove: 0.7, maxFlag: 0.03 };
+	for (const pApprove of [0.69, 0.7, 0.99]) {
+		for (const value of [0, 0.03, 0.04]) {
+			const flags = Object.fromEntries(FAST_FLAG_NAMES.map((name) => [name, name === "needs_revise" ? value : 0])) as Record<FastFlagName, number>;
+			const { approve, reason } = evaluateFastScores({ pApprove, flags }, config);
+			const { stoppedBy } = buildFastActiveRecord({
+				sessionId: "sess-1",
+				gate: { label: "shell command", group: "all-shell" },
+				config,
+				fast: { kind: approve ? "approve" : "escalate", reason, ms: 1, pApprove, flags },
+			});
+			assert.deepEqual(stoppedBy, [...(value > 0.03 ? ["needs_revise"] : []), ...(pApprove < 0.7 ? ["verdict"] : [])]);
+			assert.equal(stoppedBy.length === 0, approve);
+		}
+	}
 });
 
 test("appendFastShadowRecord creates a mode-0600 JSONL sidecar", () => {

@@ -427,9 +427,8 @@ function resolveFastReviewer(
   const allShellOnly = optionalBoolean(block.allShellOnly, "fastReviewer.allShellOnly") ?? true;
   const defaultShadowPath = resolve(dirname(configFilePath), "fast-shadow.jsonl");
   const shadowBlock = objectBlock(block.shadowLog, "fastReviewer.shadowLog");
-  const shadowEnabled = shadowBlock
-    ? (optionalBoolean(shadowBlock.enabled, "fastReviewer.shadowLog.enabled") ?? true)
-    : true;
+  // In active mode only on request, so that turning the tier on starts no log by itself.
+  const shadowEnabled = optionalBoolean(shadowBlock?.enabled, "fastReviewer.shadowLog.enabled") ?? rawMode === "shadow";
   const shadowPathRaw = shadowBlock ? optionalString(shadowBlock.path, "fastReviewer.shadowLog.path") : undefined;
   const shadowPath = shadowPathRaw ? resolveConfigRelativePath(shadowPathRaw, configFilePath) : defaultShadowPath;
 

@@ -37,7 +37,7 @@ import { createReviewDisplay, defaultReviewerLabel } from "./review-display.js";
 import { createSessionOverrides } from "./session-overrides.js";
 import { createGuardianReviewer, isRetryableReviewFailure } from "./guardian-reviewer.js";
 import { createFastReviewer, isFastReviewEligible, type FastReviewResult } from "./fast-reviewer.js";
-import { appendFastShadowRecord, buildFastShadowRecord } from "./fast-shadow-log.js";
+import { appendFastShadowRecord, buildFastActiveRecord, buildFastShadowRecord } from "./fast-shadow-log.js";
 import { detectHcTerminal, hcTerminalFromEnv, type HcTerminal } from "./hc-terminal.js";
 import type { InstructionFile } from "./instruction-files.js";
 import { registerSettingsCommand } from "./settings-command.js";
@@ -475,6 +475,31 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
     }
   }
 
+  /** One line for each review while the fast tier decides, so that its limits can be judged by numbers. */
+  function recordFastActive(
+    scope: ReviewScope,
+    fastResult: Exclude<FastReviewResult, { kind: "cancelled" }> | undefined,
+    attempt: Exclude<ReviewAttempt, { kind: "cancelled" }>,
+    guardianMs: number,
+  ): void {
+    const cfg = scope.config.fastReviewer;
+    if (cfg?.mode !== "active" || !cfg.shadowLog.enabled) return;
+    try {
+      appendFastShadowRecord(cfg.shadowLog.path, buildFastActiveRecord({
+        sessionId: scope.ctx.sessionManager.getSessionId(),
+        toolCallId: scope.target.toolCallId,
+        gate: scope.gate,
+        config: cfg,
+        fast: fastResult,
+        guardian: fastResult?.kind === "approve"
+          ? undefined
+          : { decision: attempt.kind === "verdict" ? attempt.verdict.decision : "failed", ms: guardianMs },
+      }));
+    } catch {
+      // As the shadow log: best-effort observability.
+    }
+  }
+
   function cancelledAfterAwait(scope: ReviewScope, lifecycleSignal: AbortSignal): BlockResult | undefined {
     if (reviewer.isStale(lifecycleSignal)) return reviewCancelledResult();
     if (!reviewCancelled(callSignalOf(scope))) return undefined;
@@ -680,6 +705,8 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
 
       let attempt: ReviewAttempt | undefined;
       let shadowFastPromise: Promise<FastReviewResult> | undefined;
+      let activeFast: Exclude<FastReviewResult, { kind: "cancelled" }> | undefined;
+      let guardianMs = 0;
 
       if (fastEligible && fastCfg && fastMode === "active" && fastLabel) {
         display.show(scope, "waiting", undefined, false, { reviewer: fastLabel });
@@ -699,6 +726,7 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
           if (fastResult.kind === "cancelled" || lifecycleStale() || reviewCancelled(callSignal) || abandoned()) {
             return drop();
           }
+          activeFast = fastResult;
           if (fastResult.kind === "approve") {
             const pct = Math.round(fastResult.pApprove * 100);
             attempt = {
@@ -730,6 +758,7 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
         // Collected synchronously right before the review collects the same
         // stream, so the keys describe exactly what the guardian judged.
         const keys = evidenceKeys(scope);
+        const guardianFrom = Date.now();
         try {
           // The reviewer already follows the turn signal. A codemode call whose
           // script ended, or an early review nobody will take, cancels its
@@ -754,12 +783,14 @@ export default function autoPermissionsExtension(pi: ExtensionAPI) {
         } catch (error) {
           attempt = { kind: "failed", reason: error instanceof Error ? error.message : String(error), evidenceKeys: keys };
         }
+        guardianMs = Date.now() - guardianFrom;
       }
 
       if (lifecycleStale() || reviewCancelled(callSignal) || abandoned()) {
         shadowFastPromise?.catch(() => undefined);
         return drop();
       }
+      if (attempt.kind !== "cancelled") recordFastActive(scope, activeFast, attempt, guardianMs);
       if (shadowFastPromise && attempt.kind !== "cancelled") {
         const fastResult = await shadowFastPromise;
         if (!lifecycleStale() && !reviewCancelled(callSignal) && !abandoned()) {

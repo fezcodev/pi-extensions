@@ -2903,6 +2903,7 @@ test("fastReviewer in active mode fast-approves clean all-shell commands, escala
 					maxFlag: 0.03,
 					timeoutMs: 3000,
 					allShellOnly: true,
+					shadowLog: { enabled: true },
 				},
 			},
 			completeSimple: (call) => {
@@ -2977,6 +2978,24 @@ test("fastReviewer in active mode fast-approves clean all-shell commands, escala
 			assert.equal(await harness.toolCall(`sed -i 's/auto/off/' ${harness.configPath}`, "c7"), undefined);
 			assert.equal(classifyCalls, 4, "reviewer-file commands must never hit the fast tier even under ALL_SHELL_GATE");
 			assert.equal(harness.calls.length, 6);
+
+			// Each review left one line that says what stopped it, and none of the commands.
+			const log = readFileSync(join(harness.configPath, "..", "fast-shadow.jsonl"), "utf8");
+			const rows = log.trim().split("\n").map((line) => JSON.parse(line));
+			assert.deepEqual(rows.map((row) => [row.toolCallId, row.stoppedBy, row.guardian?.decision]), [
+				["c1", [], undefined],
+				["c2", ["prints_possible_secret"], "revise"],
+				["c3", ["verdict"], "approve"],
+				["c4", ["error"], "approve"],
+				["c5", ["rule"], "approve"],
+				["c6", ["rule"], "approve"],
+				["c7", ["rule"], "approve"],
+			]);
+			assert.equal(rows[1].fast.pApprove, 0.95);
+			assert.equal(rows[1].fast.flags.prints_possible_secret, 0.4);
+			assert.equal(rows[3].fast.error, "classifier timeout");
+			assert.equal(rows[4].fast, undefined);
+			assert.doesNotMatch(log, /git status|settings\.json|npm test|git push|may print live credential/u);
 		},
 	);
 });
