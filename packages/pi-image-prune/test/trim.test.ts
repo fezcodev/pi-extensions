@@ -60,6 +60,22 @@ test("whole-request policy counts text and the prompt toward the limit", () => {
 	assert.equal(selectDroppedImages(items, p, 0).size, 0);
 });
 
+test("an image that crosses the limit is kept when dropping older ones brings the request under it", () => {
+	// 7.5 MB of text, a 3 MB image seen earlier, then a 4 MB one: 14.5 MB > 14. Without the old
+	// image the request is 11.5 MB, above the 11 MB target but under the limit, so the new one stays.
+	const items = [fixed(7_500_000), ...images(3_000_000), { kind: "sent" } as Item, fixed(100), ...images(4_000_000)];
+	const p = policy({ maxBytes: 14_000_000, targetBytes: 11_000_000, countText: true });
+	assert.deepEqual([...selectImages(items, p).dropped], [0]);
+});
+
+test("an image that crosses the limit goes when the request is still over it without older ones", () => {
+	const items = [fixed(12_000_000), ...images(1_000_000), { kind: "sent" } as Item, ...images(3_000_000)];
+	const p = policy({ maxBytes: 14_000_000, targetBytes: 11_000_000, countText: true });
+	const { dropped, unseen } = selectImages(items, p);
+	assert.deepEqual([...dropped].sort(), [0, 1]);
+	assert.deepEqual([...unseen], [1]);
+});
+
 test("text growth alone can trigger a prune of older images", () => {
 	const items = [...images(3_000, 3_000), fixed(5_000)];
 	const dropped = selectDroppedImages(items, policy({ maxBytes: 10_000, targetBytes: 8_500, countText: true }));
