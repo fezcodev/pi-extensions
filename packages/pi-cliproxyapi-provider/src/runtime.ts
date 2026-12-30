@@ -62,7 +62,7 @@ export class ProviderRuntime {
     const credential = context.credential;
     const keyFn: () => Promise<string | undefined> = credential?.type === "api_key"
       ? async () => credential.key
-      : () => getDiscoveryApiKey(this.options.config.providerName);
+      : () => getDiscoveryApiKey(this.options.config);
     // Pi calls this at startup and whenever the model selector opens. CPA's
     // model list is always re-discovered; models.dev metadata is re-fetched
     // only once it has gone stale, so a newly listed model stops rendering

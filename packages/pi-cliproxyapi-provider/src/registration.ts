@@ -1,5 +1,6 @@
 import type { RefreshModelsContext } from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import { configuredApiKey } from "./auth.ts";
 import { CPA_IMAGES_API, cpaImages } from "./images.ts";
 import { isClaudeModel } from "./model-api.ts";
 import type { CpaProviderConfig } from "./types.ts";
@@ -83,7 +84,7 @@ export function buildProviderRegistration(
       // Pi invokes `streamSimple` only for models whose `api` matches the
       // provider-level `api`; non-Responses models keep their explicit API.
       api: streamSimple ? "openai-responses" : "openai-completions",
-      apiKey: config.authRequired ? "$CLIPROXYAPI_API_KEY" : "cliproxyapi-no-auth",
+      apiKey: config.authRequired ? configuredApiKey(config) : "cliproxyapi-no-auth",
       authHeader: config.authRequired && config.authHeader,
       headers: Object.keys(config.headers).length > 0 ? config.headers : undefined,
       models: [...normalizeProviderModels(models, config.baseUrl), ...imageModels],

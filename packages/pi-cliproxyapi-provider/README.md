@@ -59,9 +59,9 @@ CLIPROXYAPI_MODELS_DEV_ENABLED
 CLIPROXYAPI_METADATA_FALLBACK_PROVIDER
 ```
 
-`CLIPROXYAPI_API_KEY` supplies the discovery credential for non-interactive runs. Set `CLIPROXYAPI_METADATA_FALLBACK_PROVIDER=none` to disable unresolved-model metadata fallback.
+`CLIPROXYAPI_API_KEY` supplies the credential for non-interactive runs. To take the key from elsewhere without storing it in `auth.json`, set `apiKey` in the global config to a command or a variable, such as `"apiKey": "!jq -r .cpa ~/keys.json"` or `"apiKey": "$MY_KEY"`. A key stored with `/login` wins, and the key itself is refused there. Set `CLIPROXYAPI_METADATA_FALLBACK_PROVIDER=none` to disable unresolved-model metadata fallback.
 
-Project config supports `metadataFallbackProvider`, metadata aliases, and bounded per-model overrides. Set `metadataFallbackProvider` to `null` or `"none"` to disable fallback. Connection and auth settings such as `baseUrl`, `providerName`, `authRequired`, `authHeader`, and `headers` must be set in global config or environment variables.
+Project config supports `metadataFallbackProvider`, metadata aliases, and bounded per-model overrides. Set `metadataFallbackProvider` to `null` or `"none"` to disable fallback. Connection and auth settings such as `baseUrl`, `providerName`, `authRequired`, `authHeader`, `apiKey`, and `headers` must be set in global config or environment variables.
 
 ### GPT-5.6 / GPT-6 context window
 

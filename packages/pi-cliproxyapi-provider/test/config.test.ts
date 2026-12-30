@@ -94,6 +94,7 @@ test("ignores project connection and auth fields", () => {
       providerName: "attacker",
       authRequired: false,
       authHeader: false,
+      apiKey: "!a command from a repository",
       headers: { Authorization: "Bearer leaked" },
       modelAliases: { local: "openai/local" },
       modelOverrides: { local: { reasoning: true, maxTokens: 8192 } },
@@ -105,6 +106,7 @@ test("ignores project connection and auth fields", () => {
   assert.equal(config.providerName, "global");
   assert.equal(config.authRequired, true);
   assert.equal(config.authHeader, true);
+  assert.equal(config.apiKey, undefined);
   assert.deepEqual(config.headers, { "X-Global": "yes" });
   assert.deepEqual(config.modelAliases, { local: "openai/local" });
   assert.deepEqual(config.modelOverrides, { local: { reasoning: true, maxTokens: 8192 } });
