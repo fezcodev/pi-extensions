@@ -1,5 +1,13 @@
 # @hank-warren/pi-auto-permissions
 
+## 0.32.0
+
+### Minor Changes
+
+- Log which question keeps a command from being fast-approved.
+
+  With `fastReviewer.mode: "active"` and `shadowLog.enabled: true`, `fast-shadow.jsonl` gets one line per review: the fast reviewer's scores, `stoppedBy`, and the full reviewer's decision and time. The command text is not in it. Without `shadowLog.enabled: true` active mode writes no log, as before. What is approved is unchanged.
+
 ## 0.31.1
 
 ### Patch Changes

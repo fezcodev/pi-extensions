@@ -453,6 +453,14 @@ describe("auto permissions config", () => {
 		assert.equal(active.fastReviewer?.shadowLog.enabled, false);
 		assert.ok(active.fastReviewer?.shadowLog.path.endsWith("custom-shadow.jsonl"));
 
+		// Turning the tier on starts no log by itself; the log has to be asked for.
+		const activeLog = (shadowLog?: object) => loadAutoPermissionsConfig(configFile({
+			fastReviewer: { mode: "active", provider: "openai", model: "gpt-6-luna", ...(shadowLog ? { shadowLog } : {}) },
+		})).fastReviewer?.shadowLog.enabled;
+		assert.equal(activeLog(), false);
+		assert.equal(activeLog({ path: "./x.jsonl" }), false);
+		assert.equal(activeLog({ enabled: true }), true);
+
 		assert.throws(
 			() => loadAutoPermissionsConfig(configFile({ fastReviewer: { provider: "openai" } })),
 			/fastReviewer requires both provider and model/u,

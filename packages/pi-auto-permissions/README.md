@@ -287,9 +287,34 @@ When `reviewAllShell` is enabled, most shell commands are ordinary read-only or 
 
 - **Off by default:** omitting `fastReviewer` (or setting `"mode": "off"`) leaves the existing single-tier review path unchanged.
 - **`mode`:** `"shadow"` (default when `fastReviewer` is present) runs the decision model in parallel with the full reviewer, keeps the full reviewer's verdict, and logs comparisons to `fast-shadow.jsonl` (mode `0600`, rotates at 16 MB). `"active"` fast-approves when `verdict = "approve"` meets `minApprove` and every safety predicate (`block_listed`, `prints_possible_secret`, `violates_user_constraint`, `needs_revise`, `complex_or_mistake`) is at or below `maxFlag`; everything else escalates to the full reviewer.
+- **The log in active mode:** off unless `shadowLog.enabled` is `true`. It then gets one line per review: the scores, `stoppedBy` (what kept the command from being fast-approved), and the full reviewer's decision and time. See [Which question escalates](#which-question-escalates).
 - **Fail-closed:** timeouts, refusals, provider errors, missing credentials, and reviewer-file edits always escalate to the full reviewer rather than blocking or waving commands through.
 - **`allShellOnly`:** default `true` — commands matching `$defaults` or custom `guarded` rules skip the fast tier and go straight to the full reviewer.
 - **Prompt caching:** for `openai-decisions` models (`openai/gpt-6-luna`), the extension sends the policy and append-only evidence batches with explicit 30-minute cache breakpoints (`prompt_cache_options.mode = "explicit"`) and leaves the single-use proposed command uncached at the end. Other classifier providers fall back to Pi's `modelRegistry.classify()`.
+
+#### Which question escalates
+
+With `mode: "active"` and `shadowLog.enabled: true`, each review adds one line to `fast-shadow.jsonl`:
+
+```json
+{"v":1,"id":"…","ts":"…","mode":"active","sessionId":"…","toolCallId":"toolu_…","gate":{"label":"shell command","group":"all-shell"},"stoppedBy":["complex_or_mistake"],"fast":{"model":"gpt-6-luna","ms":310,"pApprove":0.91,"flags":{"block_listed":0.01,"prints_possible_secret":0,"violates_user_constraint":0.01,"needs_revise":0.02,"complex_or_mistake":0.06}},"guardian":{"decision":"approve","ms":2900}}
+```
+
+- **`stoppedBy`** is empty when the command was fast-approved. Otherwise it names every safety question over `maxFlag`, `verdict` when `pApprove` is under `minApprove`, `error` when there was no usable answer, or `rule` when the fast reviewer was not asked at all.
+- **No text:** the command, its folder and the guardian's reason are left out. `sessionId` and `toolCallId` find the call in the session file.
+- **More than one line per command** is possible: a review whose evidence changed while it waited is done again. A cancelled review has none.
+
+How often each question was the only one in the way, and how often the full reviewer then refused:
+
+```bash
+jq -rs 'map(select(.mode == "active" and (.stoppedBy | length) == 1)) | group_by(.stoppedBy[0])[] | "\(.[0].stoppedBy[0])\t\(length)\t\(map(select(.guardian.decision != "approve")) | length)"' fast-shadow.jsonl
+```
+
+What another limit would have done, here `maxFlag` 0.10: how many more commands it would have fast-approved, and how many of those the full reviewer did not approve:
+
+```bash
+jq -s --argjson max 0.10 --argjson min 0.70 'map(select(.mode == "active" and (.stoppedBy | length) > 0 and .fast.flags and .fast.pApprove >= $min and ([.fast.flags[]] | max) <= $max)) | {more: length, notApproved: (map(select(.guardian.decision != "approve")) | length)}' fast-shadow.jsonl
+```
 
 ### `/auto-permissions`
 
