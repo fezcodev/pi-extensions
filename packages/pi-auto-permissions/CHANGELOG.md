@@ -1,5 +1,16 @@
 # @hank-warren/pi-auto-permissions
 
+## 0.31.1
+
+### Patch Changes
+
+- Show the reviewers the whole message your reply answers.
+
+  - **Messages that end a turn.** An assistant message with no tool call is now sent whole. It used to be cut to its first 700 and last 300 characters, so after "yes, delete those" the reviewer could miss which files you had approved. Text sent alongside tool calls is still capped at 1000 characters.
+  - **Compaction summaries.** These are now sent whole instead of being cut at 4000 characters.
+
+  What can authorize a command is unchanged: assistant text and summaries are context only, and your policy still decides what needs approval by name.
+
 ## 0.31.0
 
 ### Minor Changes
