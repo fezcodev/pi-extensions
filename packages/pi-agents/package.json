@@ -1,6 +1,6 @@
 {
   "name": "@hank-warren/pi-agents",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Subagents for Pi that look like Pi: each agent is its own pi --mode rpc process with your extensions and AGENTS.md, rendered with Pi's own components, watchable and steerable, with optional budgets and git worktrees.",
   "type": "module",
   "keywords": [

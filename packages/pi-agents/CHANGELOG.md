@@ -1,5 +1,11 @@
 # @hank-warren/pi-agents
 
+## 0.2.3
+
+### Patch Changes
+
+- be6bed0: A child is told whether its parent runs under an RPC client (`PI_SUBAGENT_PARENT_MODE`), so its approvals reach that client as approvals.
+
 ## 0.2.2
 
 ### Patch Changes
