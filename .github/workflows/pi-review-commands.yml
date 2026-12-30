@@ -1,0 +1,89 @@
+name: Pi review commands
+
+# Takes in a comment on a pull request at once: `@pi agent declines`, `@pi dismiss` or `@pi review`.
+# From pi-action's examples/workflows/pi-review-commands.yml. Its last step has to match pi-review.yml.
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  authorize:
+    if: >-
+      github.event.issue.pull_request && github.event.comment.user.type == 'User' &&
+      contains(github.event.comment.body, '@pi')
+    runs-on: ubuntu-latest
+    outputs:
+      head: ${{ steps.check.outputs.head }}
+      merge: ${{ steps.check.outputs.merge }}
+      base: ${{ steps.check.outputs.base }}
+    steps:
+      - id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          LOGIN: ${{ github.event.comment.user.login }}
+        run: |
+          set -euo pipefail
+          command=$(node -e '
+            const { comment } = JSON.parse(require("node:fs").readFileSync(process.env.GITHUB_EVENT_PATH));
+            const body = comment.body.trim();
+            if (/^@pi[ \t]+review$/i.test(body)) console.log("review");
+            else if (/^@pi[ \t]+dismiss\b/i.test(body)) console.log("dismiss");
+            else if (/^@pi[ \t]+agent[ \t]+declines\b/i.test(body)) console.log("decline");
+          ')
+          [[ -n "$command" ]] || exit 0
+          if ! permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$LOGIN/permission" --jq .permission 2>&1); then
+            case "$permission" in
+              *"HTTP 403"*|*"HTTP 404"*) echo "::warning::Cannot verify write permission; ignoring Pi command."; exit 0 ;;
+              *) echo "::error::Repository permission lookup failed."; exit 1 ;;
+            esac
+          fi
+          case "$permission" in
+            write|maintain|admin) ;;
+            *) echo "Pi command ignored: repository write permission required." >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+          esac
+          snapshot=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -r --arg repo "$GITHUB_REPOSITORY" '
+            select(.state == "open" and .head.repo.full_name == $repo and .user.type == "User") |
+            [.head.sha, .base.ref, .base.sha, .merge_commit_sha] | @tsv')
+          [[ -n "$snapshot" ]] || exit 0
+          IFS=$'\t' read -r head base base_sha merge <<< "$snapshot"
+          # The test merge can lag a push. Never check out an unrelated or stale merge.
+          parents=''
+          if [[ -n "$merge" ]]; then
+            parents=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$merge" --jq '[.parents[].sha] | join(" ")')
+          fi
+          if [[ "$parents" != "$base_sha $head" ]]; then
+            echo "::warning::No current PR merge commit. Retry @pi review after GitHub updates it or conflicts are resolved."
+            exit 0
+          fi
+          printf 'head=%s\nbase=%s\nmerge=%s\n' "$head" "$base" "$merge" >> "$GITHUB_OUTPUT"
+
+  review:
+    needs: authorize
+    if: needs.authorize.outputs.head != ''
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: write
+    concurrency:
+      group: pi-review-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.authorize.outputs.merge }}
+          persist-credentials: false
+      - uses: fezcodev/pi-action/pr-review-fusion@v1
+        with:
+          pr-number: ${{ github.event.issue.number }}
+          head-sha: ${{ needs.authorize.outputs.head }}
+          base-ref: ${{ needs.authorize.outputs.base }}
+          cliproxyapi-api-key: ${{ secrets.CLIPROXYAPI_API_KEY }}
+          cliproxyapi-base-url: ${{ vars.CLIPROXYAPI_BASE_URL }}
