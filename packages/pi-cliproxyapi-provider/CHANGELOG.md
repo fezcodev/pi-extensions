@@ -1,5 +1,11 @@
 # @hank-warren/pi-cliproxyapi-provider
 
+## 0.9.0
+
+### Minor Changes
+
+- The global config can name where the key comes from: `"apiKey": "!command"` or `"apiKey": "$NAME"`. Model discovery and requests both use it when `/login` stored no key. A key written there itself is refused, and project configs cannot set it.
+
 ## 0.8.1
 
 ### Patch Changes

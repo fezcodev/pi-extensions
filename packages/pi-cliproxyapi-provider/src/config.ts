@@ -222,6 +222,10 @@ function validateConfigLayer(value: unknown, path: string): ConfigLayer {
     throw new Error(`metadataFallbackProvider must be a non-empty string or null in config file: ${path}`);
   }
 
+  if (record.apiKey !== undefined && (typeof record.apiKey !== "string" || !/^(?:!.+|\$[A-Za-z_]\w*)$/s.test(record.apiKey))) {
+    throw new Error(`apiKey must be "!command" or "$NAME", not the key itself (use /login for that), in config file: ${path}`);
+  }
+
   const booleanFields = ["authRequired", "authHeader", "modelsDevEnabled"];
   for (const field of booleanFields) {
     if (record[field] !== undefined && typeof record[field] !== "boolean") {

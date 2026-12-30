@@ -28,7 +28,7 @@ export default async function (pi: ExtensionAPI) {
       perTurnEffort: settings.perTurnEffort,
       midConversationUpdates: settings.midConversationUpdates,
       messageThreads: settings.messageThreads,
-      getApiKey: () => getDiscoveryApiKey(config.providerName),
+      getApiKey: () => getDiscoveryApiKey(config),
     });
     const streamSimple = createCpaResponsesStreamSimple(
       config.providerName,
