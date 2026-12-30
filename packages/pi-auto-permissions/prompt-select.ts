@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { OptionSelector } from "@hank-warren/pi-permission-selector/selector.ts";
-import { ApprovalPrompt, type ApprovalPromptContent, approvalPromptText } from "./approval-prompt.js";
+import { ApprovalPrompt, type ApprovalPromptContent, approvalConfirmMessage, approvalPromptText } from "./approval-prompt.js";
+import { promptsShowInTerminal } from "./subagent-context.js";
 
 /**
  * Tell Herdr this pane is waiting on a human, so a supervising agent can see
@@ -23,9 +24,14 @@ export function setHerdrBlocked(pi: ExtensionAPI, active: boolean, label?: strin
  *   idempotent and performs its own teardown, so nothing else is needed)
  * - a host that reports `hasUI` but cannot render custom components
  *
- * In RPC mode (`hasUI` is true but `custom()` returns undefined) the prompt
- * goes through `ctx.ui.select`, which the RPC client renders: that is how a
- * subagent child's approval reaches the human in the parent session.
+ * In RPC mode (`hasUI` is true but `custom()` returns undefined) the client
+ * renders the prompt, as a `ctx.ui.confirm`: clients treat that as an approval.
+ * T3 Code shows its message verbatim and keeps other agents from answering it,
+ * where a `select` is a question to it, rendered as Markdown and open to them.
+ * Only `true` allows. A client's dismissal is `false` too, so it counts as Block.
+ *
+ * A subagent child under a terminal parent uses `ctx.ui.select` with the
+ * terminal's options, which the parent shows in its own dialog.
  *
  * A Tab-typed note is delivered to the agent as a steering user message,
  * matching what the retired `ExtensionSelectorComponent` monkey patch in
@@ -47,6 +53,11 @@ export function promptSelect(
   /** Receives a function that settles this prompt with a choice, as a keypress would (remote answers). */
   onAnswerable?: (answer: (choice: string) => boolean) => void,
 ): Promise<string | undefined> {
+  if (ctx.mode === "rpc" && !promptsShowInTerminal()) {
+    return ctx.ui
+      .confirm(content.header, approvalConfirmMessage(content), { signal, blockedKind: "permission" })
+      .then((allowed) => (allowed === true ? "Allow" : signal.aborted ? undefined : "Block"));
+  }
   if (ctx.mode === "rpc") {
     return ctx.ui.select(approvalPromptText(content), values, { signal, blockedKind: "permission" });
   }

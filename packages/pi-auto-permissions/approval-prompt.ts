@@ -50,6 +50,14 @@ export function approvalPromptText(content: Omit<ApprovalPromptContent, "inTrans
   return `${content.header}\n\n${content.command}\n\n${content.noteLabel}: ${content.note}`;
 }
 
+/**
+ * The message of an RPC `ui.confirm`. The note comes first: clients scroll or cut
+ * a long message, and nothing inside the command can then pass for the note.
+ */
+export function approvalConfirmMessage(content: Pick<ApprovalPromptContent, "command" | "noteLabel" | "note">): string {
+  return `${content.noteLabel}: ${content.note}\n\n${content.command}`;
+}
+
 function wrapBlock(text: string, width: number): string[] {
   const lines: string[] = [];
   for (const line of text.split("\n")) {

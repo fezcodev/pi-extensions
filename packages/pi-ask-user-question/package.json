@@ -36,6 +36,7 @@
     "ask-user-question.ts",
     "reconcile.ts",
     "remote.ts",
+    "rpc.ts",
     "events.ts",
     "questionnaire.ts",
     "tool/schema.ts",

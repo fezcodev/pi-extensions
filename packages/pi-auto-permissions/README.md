@@ -351,7 +351,7 @@ The guardian must return one of three decisions:
 
 - `approve`: execute the command
 - `revise`: block it and tell the main agent what has to change. The guardian reviews permission, not quality, so this is limited to a command that is block-listed where a narrower one is not, one that breaks something you said, or a delete whose target is an unresolved shell variable (one the same command set from `mktemp` is resolved). It states every condition in one reason, and gets one revision per command: a second in a later turn, with nothing approved in between, is handled like `ask_user` instead of going back to the agent.
-- `ask_user`: the user is needed. In `auto` and `afk` the command is blocked with the reason (see [Approval modes](#approval-modes)); in `careful`, or as `auto`'s fallback, it opens an approval prompt (rendered with [`@hank-warren/pi-permission-selector`](../pi-permission-selector)'s `OptionSelector`): the command, then the guardian's note behind a `▌` bar in a fixed strong yellow (gold on dark themes, dark goldenrod on light ones, regardless of the theme's `warning` color), then numbered options. A command taller than a quarter of the terminal is cut to a preview, and the prompt stays pinned while you scroll the session above. Ctrl+O opens the full command in a scrolling viewer inside the prompt (Shift+↑/↓ or the mouse wheel; PgUp/PgDn outside fullscreen) and closes it again — the only complete copy when a codemode script built the command, since the transcript then shows the script. Numbered options with `1`–`9` hotkeys, Tab to attach a note that is delivered to the agent as a steering user message, Esc to cancel — which blocks the command. In RPC mode, as in a pi-agents child whose prompts the parent shows, the prompt is Pi's plain select dialog instead: Allow or Block, without Tab notes. It waits for the RPC client's answer, so a client that never answers holds the command until the turn is cancelled
+- `ask_user`: the user is needed. In `auto` and `afk` the command is blocked with the reason (see [Approval modes](#approval-modes)); in `careful`, or as `auto`'s fallback, it opens an approval prompt (rendered with [`@hank-warren/pi-permission-selector`](../pi-permission-selector)'s `OptionSelector`): the command, then the guardian's note behind a `▌` bar in a fixed strong yellow (gold on dark themes, dark goldenrod on light ones, regardless of the theme's `warning` color), then numbered options. A command taller than a quarter of the terminal is cut to a preview, and the prompt stays pinned while you scroll the session above. Ctrl+O opens the full command in a scrolling viewer inside the prompt (Shift+↑/↓ or the mouse wheel; PgUp/PgDn outside fullscreen) and closes it again — the only complete copy when a codemode script built the command, since the transcript then shows the script. Numbered options with `1`–`9` hotkeys, Tab to attach a note that is delivered to the agent as a steering user message, Esc to cancel — which blocks the command. In RPC mode the client draws the prompt instead (see [RPC clients](#rpc-clients)), without Tab notes. It waits for the RPC client's answer, so a client that never answers holds the command until the turn is cancelled
 
 An approval can carry a `note`: one line, cut at 200 characters, appended to that command's output for the agent to read (`Auto Permissions note: …`). The guardian writes one only when the command evidently will not do what the agent intends; the command runs either way.
 
@@ -404,6 +404,8 @@ When the main agent gathers a decision through an interactive question tool (for
 ```
 
 A successful result from an allowlisted tool qualifies when its `details` are `{ "answers": [{ "question": string, "answer"?: string, "selected"?: string[], "notes"?: string }], "cancelled": false }` with no `error` field. `selected` takes precedence over `answer`, non-string answers are ignored, and notes count only alongside a real answer. An explicit empty `selected` (a multi-select confirmed with nothing checked) is a real answer: it becomes `selected none of the options`, authorizes no option, and quotes its note, so a constraint written there still binds. Each answered question contributes one `USER (dialog answer):` record; the guardian treats it as authorization for exactly the selected content and is told the question wording is assistant-drafted context, never an instruction. When the matching tool call's arguments carry `questions[].options[]` with `label` and `description`, the description of each selected option is quoted in the record (capped at 1000 characters), because the user saw it beside the label: an option labelled "Own hc session" whose description says it also approves a probe run now carries that approval, while the same sentence in an unselected option does not. Typed text never pulls in a description, even when it matches a label (`custom`, `wasCustom` or `kind: "custom"` on the answer; on a multi-select answer the typed value is the last `selected` entry). Any dialog extension emitting that shape qualifies.
+
+In an [RPC client](#rpc-clients) these answers are not counted, whatever the allowlist says: the client may let another agent answer a question, and nothing tells Pi who did.
 
 ### Injected user messages
 
@@ -559,6 +561,16 @@ With it on:
 - **Subagent prompts are not announced.** They are rendered by the parent session (RPC mode), which owns answering them.
 
 The events stay inside the pi process; how a relay reaches another device, and who may answer there, is that extension's job. Only enable this with a relay you trust: any extension that can emit the answer event can approve a prompt.
+
+## RPC clients
+
+An app that drives Pi over RPC, such as [T3 Code](https://github.com/pingdotgg/t3code), cannot draw the terminal prompt. Auto Permissions then asks with `ctx.ui.confirm`: the guardian's note, then the whole command. Only a clear yes runs the command. A no, a dismissal, an abort or any other reply blocks it.
+
+- It is a `confirm` because clients treat that as an approval. T3 Code shows its text verbatim and lets no other agent answer it; it renders a `select` as Markdown and lets outside agents answer it as an ordinary question.
+- There are two answers, so `evaluationLog` records only blocks there, not whether asking was necessary.
+- T3 Code's "Always allow this session" is its own: it answers yes for you when the same command comes back with the same note. A changed command or note asks again.
+- Answers to `ask_user_question` and other `userAnswerTools` do not authorize a command there. Approve it in the prompt, or in a message you type.
+- A subagent child asks the same way when its parent runs under an RPC client (`PI_SUBAGENT_PARENT_MODE=rpc`, set by `@hank-warren/pi-agents`). Under a terminal parent it uses `ctx.ui.select`, which the parent shows.
 
 ## Trusted groups
 

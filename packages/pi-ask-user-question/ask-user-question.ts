@@ -18,7 +18,9 @@ import {
 	type AskUserPromptEventPayload,
 } from "./events.ts";
 import { QuestionnaireSession } from "./questionnaire.ts";
+import { canReachHuman } from "./reconcile.ts";
 import { RemoteQuestionnaires } from "./remote.ts";
+import { RpcQuestionnaire } from "./rpc.ts";
 import { buildResponse, buildToolResult } from "./tool/envelope.ts";
 import {
 	type AskUserParams,
@@ -133,8 +135,8 @@ export function registerTool(pi: ExtensionAPI): void {
 			const typed = normalizeParams(params as unknown as AskUserParams);
 
 			// Backstop only — reconcile.ts should already have stripped the tool
-			// in headless runs (subagent children must never block on a human).
-			if (!ctx.hasUI) {
+			// where no human answers (subagent children must never block on one).
+			if (!canReachHuman(ctx)) {
 				return buildToolResult(ERROR_NO_UI, { answers: [], cancelled: true, error: "no_ui" });
 			}
 
@@ -150,7 +152,8 @@ export function registerTool(pi: ExtensionAPI): void {
 			const session = new QuestionnaireSession(typed);
 			if (signal?.aborted) return buildResponse(session.cancelledResult(), typed);
 
-			let dialog: QuestionnaireDialog | undefined;
+			type Dialog = Pick<QuestionnaireDialog, "settle" | "cancel">;
+			let dialog: Dialog | undefined;
 			let settled = false;
 			let answeredRemotely = false;
 			const cancel = () => dialog?.cancel();
@@ -158,8 +161,8 @@ export function registerTool(pi: ExtensionAPI): void {
 			const id = randomUUID();
 			// A remote reply can arrive before the dialog exists (a listener that
 			// answers synchronously from the prompt event): hold it until mount.
-			let early: ((d: QuestionnaireDialog) => void) | undefined;
-			const apply = (act: (d: QuestionnaireDialog) => void): boolean => {
+			let early: ((d: Dialog) => void) | undefined;
+			const apply = (act: (d: Dialog) => void): boolean => {
 				if (settled || early) return false;
 				answeredRemotely = true;
 				if (dialog) act(dialog);
@@ -175,6 +178,16 @@ export function registerTool(pi: ExtensionAPI): void {
 			emitPrompt(pi, id, typed);
 			emitBlocked(pi, true, id);
 			try {
+				// An RPC client renders pi's plain dialogs, never a custom component.
+				if (ctx.mode === "rpc") {
+					const questionnaire = new RpcQuestionnaire(session, typed, ctx.ui);
+					dialog = questionnaire;
+					early?.(questionnaire);
+					const result = await questionnaire.run();
+					settled = true;
+					return buildResponse(result, typed);
+				}
+
 				// NOT an overlay. An overlay is composited over the bottom rows of the
 				// viewport, so the transcript underneath it is unreachable: the user is
 				// already scrolled to the bottom and there is nothing left to scroll.
@@ -190,7 +203,7 @@ export function registerTool(pi: ExtensionAPI): void {
 				// which is how herdr-core and the Herdr app see it waiting on a human.
 				const result = await ctx.ui.custom<QuestionnaireResult | null>(
 					(tui, theme, _keybindings, done) => {
-						dialog = new QuestionnaireDialog({
+						const opened = new QuestionnaireDialog({
 							session,
 							theme,
 							// Reuse pi's own markdown theme so previews match the
@@ -207,12 +220,13 @@ export function registerTool(pi: ExtensionAPI): void {
 							editorTheme: editorTheme(theme),
 							autocomplete: new CombinedAutocompleteProvider([], ctx.cwd, fdPath()),
 						});
-						if (signal?.aborted) queueMicrotask(() => dialog?.cancel());
+						dialog = opened;
+						if (signal?.aborted) queueMicrotask(() => opened.cancel());
 						else if (early) {
 							const act = early;
-							queueMicrotask(() => dialog && act(dialog));
+							queueMicrotask(() => act(opened));
 						}
-						return dialog;
+						return opened;
 					},
 					{ blocked: { kind: "question", message: typed.questions[0]?.question ?? HERDR_BLOCKED_LABEL } },
 				);

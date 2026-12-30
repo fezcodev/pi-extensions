@@ -12,7 +12,7 @@ import { resolveGuardianCompleteSimple } from "./guardian-transport.js";
 import type { HcTerminal } from "./hc-terminal.js";
 import { contextInstructionFiles, instructionFilesSection, type InstructionFile } from "./instruction-files.js";
 import { policySection, readPolicy, reviewerFiles } from "./policy-file.js";
-import { detectSubagentContext } from "./subagent-context.js";
+import { detectSubagentContext, promptsShowInTerminal } from "./subagent-context.js";
 import { detectUnattended, unattendedSystemPrompt } from "./unattended.js";
 import { mergeOverrideEvidence } from "./override-evidence.js";
 import type { ReviewScope } from "./review-scope.js";
@@ -304,7 +304,9 @@ export function createGuardianReviewer(
       collectReviewEvidence(
         ctx.sessionManager.buildContextEntries(),
         target.toolCallId,
-        config.reviewEvidence.userAnswerTools,
+        // An RPC client may let other agents answer a question (T3 Code does, over MCP),
+        // and nothing says who did, so there an answer authorizes nothing.
+        ctx.mode === "rpc" && !promptsShowInTerminal() ? [] : config.reviewEvidence.userAnswerTools,
         DEFAULT_EVIDENCE_CAPS,
         config.reviewEvidence.userMessageTypes,
         deps.hcTerminal?.(),

@@ -4,11 +4,11 @@
  *
  * Numbered options, digit hotkeys and Tab-to-comment come from the shared
  * `OptionSelector` in @hank-warren/pi-permission-selector, composed through
- * `ctx.ui.custom()`. No pi internals are patched.
+ * `ctx.ui.custom()`. No pi internals are patched. RPC clients get plain dialogs
+ * instead (rpc.ts).
  *
- * The tool is stripped from the active tool set whenever `ctx.hasUI` is false,
- * so headless subagent children can never block waiting on a human. See
- * reconcile.ts.
+ * The tool is stripped from the active tool set wherever no person can answer,
+ * so subagent children can never block waiting on a human. See reconcile.ts.
  */
 
 import { fileURLToPath } from "node:url";

@@ -33,13 +33,14 @@ across every dialog Pi shows.
 ## 2. Non-goals
 
 - **No subagent escalation.** Children must *not* be able to interrupt the
-  supervisor with questions. The tool is stripped when `!ctx.hasUI` (§7) and
+  supervisor with questions. The tool is stripped where no person can answer (§7) and
   that is the whole story. Do not add a `subagent_supervisor` bridge.
 - **No i18n.** English literals inline. No locale files, no bridge, no
   `t(key, fallback)` indirection.
-- **No RPC / ACP dialog-walker.** Terminal hosts only. If `ctx.ui.custom()`
-  returns `undefined`, return the "never saw the questions" error (§6.4) and let
-  the model ask in plain chat.
+- ~~**No RPC / ACP dialog-walker.** Terminal hosts only.~~ **Amended (RPC
+  clients):** Hank runs pi in T3 Code, which drives it over RPC, so `rpc.ts`
+  walks the questions with `ctx.ui.select` and `ctx.ui.input` (§6.5). The
+  first non-goal stands: no child may ask (§7).
 - **No external-editor integration** for long custom answers (AUQ's
   `state/external-editor.ts`). A single-line `Input` is enough for v1.
 - **Not a drop-in npm replacement for AUQ.** Different scope, different package
@@ -306,7 +307,29 @@ exceptions:
 | `ctx.ui.custom()` resolves `undefined` | Return the explicit "the user never saw the questions — do NOT treat this as a decline; ask in plain chat instead" error, `details.error = "no_custom_ui"`. Wording matters: it stops the model from reading a host limitation as a refusal. |
 | Esc | `cancelled: true` → decline envelope. |
 
-## 7. Lifecycle: `!ctx.hasUI` strips the tool
+The `undefined` row now covers only hosts that are neither a terminal nor RPC.
+
+### 6.5 RPC clients
+
+**Added (RPC clients).** With `ctx.mode === "rpc"`, `RpcQuestionnaire` asks one
+question after another and records into the same `QuestionnaireSession`, so the
+envelope is the terminal's.
+
+- Single-select is one `select`: `[Header] question` plus any previews as the
+  title, `N. label — description` rows, and a last `N. Type something.` that opens
+  an `input` with an empty placeholder. The wording follows AUQ's RPC fallback,
+  which T3 Code recognises; nothing depends on that recognition.
+- A reply that is no row is what the user typed. It is recorded as typed text,
+  also when it is a bare number, unless it equals an option's label.
+- Multi-select is a `select` that returns after each toggle, with a `Done` row.
+  There a typed `1, 3` checks those rows and submits, because the title says so.
+- A dismissed `select` declines and keeps earlier answers. A dismissed `input`
+  returns to the options. A question gives up after 50 dialogs, so a client that
+  answers by itself cannot loop forever.
+- Notes and going back to a question stay terminal-only: a dialog returns one
+  string.
+
+## 7. Lifecycle: the tool is stripped where no person can answer
 
 **This is correct behavior and is being kept deliberately.** Subagent children
 run headless; they must never be able to block waiting on a human, and they must
@@ -322,9 +345,13 @@ if (!ctx.hasUI && has)  pi.setActiveTools(active.filter(n => n !== TOOL_NAME));
 if (ctx.hasUI  && !has) pi.setActiveTools([...active, TOOL_NAME]);
 ```
 
-Idempotent; leaves sibling tools untouched. Unlike AUQ we do **not** carve out an
-exception for `ctx.mode === "rpc"`, because there is no RPC fallback to justify
-it (§2).
+Idempotent; leaves sibling tools untouched.
+
+**Amended (RPC clients).** `hasUI` is true in every RPC session, also in a
+pi-agents child, so the condition is now `canReachHuman(ctx)`: `hasUI`, and over
+RPC neither `PI_SUBAGENT_CHILD=1` nor `PI_AUTO_PERMISSIONS_UNATTENDED=1`. The
+second marks a host that answers every dialog by itself, whose answers would pass
+for the user's. The same check guards `execute`.
 
 ## 8. Events
 
