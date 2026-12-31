@@ -1,8 +1,8 @@
 name: Pi Code Review
 
 # Parallel multi-model PR review via fezcodev/pi-action/pr-review-fusion@v1:
-# Reviewer A (claude-opus-5-5 | gpt-6.2-sol) + Reviewer B (gpt-6.2-sol | claude-opus-5-5),
-# skeptically synthesized by claude-opus-5-5 (fallback gpt-6.2-sol), posted as
+# two reviewers in parallel, then a skeptical pass that checks their findings. The models are
+# the defaults of fezcodev/pi-action. The review is posted as
 # github-actions[bot]. Repo guidance: .github/pi/review.md, read from the base branch.
 # Needs the CLIPROXYAPI_API_KEY secret and CLIPROXYAPI_BASE_URL variable.
 
