@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 50
     permissions:
       contents: read
+      checks: read
       pull-requests: write
     concurrency:
       group: pi-review-${{ github.event.pull_request.number }}
