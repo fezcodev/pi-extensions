@@ -7,11 +7,14 @@ interface MenuLifecycle {
 	isCurrent(): boolean;
 }
 
-const IMPLEMENTATION_CONTEXT_LINES = [
+/** Over RPC the menu is a plain question, and text typed into it is not a menu row: it would be dropped. */
+const implementationContextLines = (ctx: ExtensionContext) => [
 	"Implement here keeps this planning conversation.",
 	"Start fresh opens a new session that reads the same plan file.",
-	"Or just type feedback to revise — the next completed plan supersedes this one.",
-] as const;
+	ctx.mode === "rpc"
+		? "To revise, choose Stay in Plan mode, then send your feedback as a message — the next completed plan supersedes this one."
+		: "Or just type feedback to revise — the next completed plan supersedes this one.",
+];
 
 interface PlanMenuOptions extends MenuLifecycle {
 	statusText: string;
@@ -47,7 +50,7 @@ export async function showPlanModeMenu(ctx: ExtensionContext, options: PlanMenuO
 					options.statusText,
 					...(options.hasReadyPlan
 						? [
-								...IMPLEMENTATION_CONTEXT_LINES,
+								...implementationContextLines(ctx),
 								...(options.planPathLine ? [options.planPathLine] : []),
 							]
 						: []),
@@ -137,7 +140,7 @@ export async function showReadyPlanMenu(ctx: ExtensionContext, options: ReadyPla
 				kind: "actions",
 				title: "Proposed plan ready. What next?",
 				lines: [
-					...IMPLEMENTATION_CONTEXT_LINES,
+					...implementationContextLines(ctx),
 					...(options.planPathLine ? [options.planPathLine] : []),
 				],
 				items: [

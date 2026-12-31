@@ -1,5 +1,11 @@
 # @hank-warren/pi-plan-mode
 
+## 1.8.3
+
+### Patch Changes
+
+- In an RPC client such as T3 Code, the menu for a finished plan now says how to revise it: choose Stay in Plan mode, then send the feedback as a message. It used to invite typing into the menu, where the text was dropped.
+
 ## 1.8.2
 
 ### Patch Changes
