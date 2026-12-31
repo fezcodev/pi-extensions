@@ -916,7 +916,7 @@ export default function statuslineExtension(pi: ExtensionAPI): void {
 		ctx.ui.setFooter((tui, _theme, footerData) => {
 			requestRender = () => tui.requestRender();
 			// Fullscreen mode never repaints unchanged rows; the session id line is
-			// static, so it needs periodic forced redraws to shed stale cells.
+			// static, so it needs repairs after Pi's frames to shed stale cells.
 			fullRedraw.attach(tui);
 			// The meters are wall-clock quantities, not per-turn ones: an idle session
 			// still needs them to move, and a sibling process's poll is worth adopting
