@@ -1,5 +1,15 @@
 # @hank-warren/pi-statusline
 
+## 0.16.1
+
+### Patch Changes
+
+- Stop writing to the terminal while Pi is idle in fullscreen mode.
+
+  The repair for stale text in the statusline repainted its rows every second and the whole screen every 30 seconds, for as long as the session was open. Each repair now runs only if Pi has drawn a frame since the last one: after Pi's last frame the statusline is repainted once more within a second and the whole screen once more at the next 30-second sweep, then the session is silent. With 41 idle sessions in one Herdr Core, an attached client received 25.6 kB/s before and 0.04 kB/s after.
+
+  Working sessions are repaired as before. Text that another process writes over a session that is already silent now stays until Pi draws its next frame, for example at the next key press.
+
 ## 0.16.0
 
 ### Minor Changes

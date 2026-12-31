@@ -436,7 +436,9 @@ When Pi detects OSC 8 hyperlink support (Herdr, Kitty, Ghostty, WezTerm, iTerm2,
 
 Pi's fullscreen renderer only re-emits terminal rows whose rendered content changed. The worktree and session-ID lines are static for the life of a session, so if their cells ever desync from Pi's row cache — stale transcript text, a process sharing the tty, a stray escape sequence — nothing repaints them and the artifact persists.
 
-To repair that promptly without repeatedly clearing the screen, a one-second sweep changes an invisible marker on the fullscreen footer and requests a targeted differential render. Only the statusline rows compare as changed, so they repaint at most once per second even while the rest of Pi is actively rendering. A 30-second forced full redraw remains as a fallback for corruption outside the footer, throttled to at most one every five seconds and also requested at turn boundaries.
+To repair that promptly without repeatedly clearing the screen, a one-second sweep changes an invisible marker on the fullscreen footer and draws a targeted differential frame. Only the statusline rows compare as changed, so they repaint at most once per second even while the rest of Pi is actively rendering. A 30-second forced full redraw remains as a fallback for corruption outside the footer, throttled to at most one every five seconds and also requested at turn boundaries.
+
+Each sweep repairs only if Pi has drawn a frame since its last repair. After Pi's last frame the footer is repainted once more within a second and the whole screen once more at the next 30-second sweep. After that an idle session writes nothing, which matters when many sessions are open over a remote connection. Text that another process writes over a session that is already silent therefore stays until Pi draws its next frame, for example at the next key press.
 
 Both repair layers are skipped entirely in regular TUI mode, which reprints its whole block each frame and therefore self-heals. Only the slower forced fallback can drop a scrollback text selection highlight for a single frame.
 

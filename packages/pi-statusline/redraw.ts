@@ -6,13 +6,16 @@
  * Once terminal cells desync from Pi's row cache, static statusline rows can
  * therefore retain stale text indefinitely.
  *
- * This scheduler repairs the footer in two layers:
+ * This scheduler repairs the screen in two layers:
  *
  * 1. A short timer alternates between two visually equivalent ANSI reset
- *    prefixes and requests a normal render. Only the statusline rows compare as
- *    changed, even when Pi is otherwise idle.
- * 2. `request()` keeps the slower forced full redraw fallback for corruption
- *    outside the footer.
+ *    prefixes and draws a normal frame. Only the statusline rows compare as
+ *    changed.
+ * 2. A slower timer forces a full redraw, for corruption outside the footer.
+ *
+ * Each layer repairs once after Pi's last frame and then stays silent: an idle
+ * session must not write to its terminal, because every write travels to each
+ * attached client.
  *
  * Both layers are fullscreen-only. Regular mode already reprints its block and
  * does not need a periodic render.
@@ -20,9 +23,9 @@
 
 /** Minimum spacing between forced full redraws. */
 export const DEFAULT_MIN_GAP_MS = 5_000;
-/** Idle cadence for targeted statusline-row repainting. */
+/** How often to repaint the statusline rows while Pi draws frames. */
 export const DEFAULT_ROW_REFRESH_INTERVAL_MS = 1_000;
-/** Slow fallback cadence for corruption outside the footer. */
+/** How often to redraw the whole screen while Pi draws frames. */
 export const DEFAULT_IDLE_INTERVAL_MS = 30_000;
 
 const ANSI_RESET = "\x1b[0m";
@@ -31,6 +34,9 @@ const ANSI_RESET = "\x1b[0m";
 export interface RedrawTarget {
 	readonly mode: string;
 	requestRender(force?: boolean): void;
+	renderNow(force?: boolean): void;
+	/** The rows of the last frame. Only Pi's fullscreen renderer has it. */
+	getScreenLines?(): string[];
 }
 
 interface FullRedrawSchedulerOptions {
@@ -59,6 +65,10 @@ export class FullRedrawScheduler {
 	private fullRedrawHandle: unknown;
 	private lastRedrawAt = Number.NEGATIVE_INFINITY;
 	private decorationPhase = 0;
+	/** Whether Pi drew a frame since the statusline rows, or the whole screen, were last repaired. */
+	private rowsDue = true;
+	private screenDue = true;
+	private repairedScreen: string[] = [];
 	private readonly minGapMs: number;
 	private readonly rowRefreshIntervalMs: number;
 	private readonly idleIntervalMs: number;
@@ -81,11 +91,14 @@ export class FullRedrawScheduler {
 		this.target = target;
 		this.lastRedrawAt = Number.NEGATIVE_INFINITY;
 		this.decorationPhase = 0;
+		this.rowsDue = true;
+		this.screenDue = true;
+		this.repairedScreen = [];
 		this.rowRefreshHandle = this.schedule(() => {
-			this.requestRowRefresh();
+			this.repairRows();
 		}, this.rowRefreshIntervalMs);
 		this.fullRedrawHandle = this.schedule(() => {
-			this.request();
+			this.repairScreen();
 		}, this.idleIntervalMs);
 	}
 
@@ -104,20 +117,34 @@ export class FullRedrawScheduler {
 	 */
 	decorate(lines: string[]): string[] {
 		if (this.target?.mode !== "fullscreen") return lines;
+		this.rowsDue = true;
+		this.screenDue = true;
 		const prefix = this.decorationPhase === 0 ? ANSI_RESET : `${ANSI_RESET}${ANSI_RESET}`;
 		return lines.map((line) => `${prefix}${line}`);
 	}
 
 	/**
-	 * Advance the invisible footer marker and request an ordinary render. The
-	 * timer calls this at most once per interval, so active Pi frames do not
-	 * repeatedly repaint otherwise-static statusline rows.
+	 * Advance the invisible footer marker and draw an ordinary frame, if Pi drew
+	 * one since the last repair. Returns whether it repaired.
 	 */
-	requestRowRefresh(): boolean {
+	repairRows(): boolean {
 		const target = this.target;
 		if (!target || target.mode !== "fullscreen") return false;
+		this.noteViewFrames(target);
+		if (!this.rowsDue) return false;
 		this.decorationPhase = (this.decorationPhase + 1) % 2;
-		target.requestRender();
+		this.draw(target);
+		return true;
+	}
+
+	/** Force a full redraw, if Pi drew a frame since the last one and the throttle allows it. */
+	repairScreen(): boolean {
+		const target = this.target;
+		if (!target || target.mode !== "fullscreen") return false;
+		this.noteViewFrames(target);
+		if (!this.screenDue || !this.passThrottle()) return false;
+		this.draw(target, true);
+		this.screenDue = false;
 		return true;
 	}
 
@@ -127,11 +154,35 @@ export class FullRedrawScheduler {
 	 */
 	request(): boolean {
 		const target = this.target;
-		if (!target || target.mode !== "fullscreen") return false;
+		if (!target || target.mode !== "fullscreen" || !this.passThrottle()) return false;
+		target.requestRender(true);
+		return true;
+	}
+
+	private passThrottle(): boolean {
 		const now = this.now();
 		if (now - this.lastRedrawAt < this.minGapMs) return false;
 		this.lastRedrawAt = now;
-		target.requestRender(true);
 		return true;
+	}
+
+	/**
+	 * Draw a repair that does not count as one of Pi's frames. Pi lays the footer
+	 * out more than once in a frame, so the flag is cleared after a synchronous
+	 * render rather than in decorate().
+	 */
+	private draw(target: RedrawTarget, force = false): void {
+		target.renderNow(force);
+		this.rowsDue = false;
+		this.repairedScreen = target.getScreenLines?.() ?? [];
+	}
+
+	/** Pi reuses the footer's last output when it only scrolls, so decorate() misses those frames. */
+	private noteViewFrames(target: RedrawTarget): void {
+		const screen = target.getScreenLines?.() ?? [];
+		const repaired = this.repairedScreen;
+		if (screen.length === repaired.length && screen.every((line, row) => line === repaired[row])) return;
+		this.rowsDue = true;
+		this.screenDue = true;
 	}
 }

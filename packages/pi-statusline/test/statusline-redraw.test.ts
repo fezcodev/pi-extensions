@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { TuiAltScreen, type Terminal, visibleWidth } from "@earendil-works/pi-tui";
+import { type TestContext, test } from "node:test";
+import {
+	type Component,
+	ScrollView,
+	type Terminal,
+	Text,
+	TuiAltScreen,
+	TuiMainScreen,
+	visibleWidth,
+	VStack,
+} from "@earendil-works/pi-tui";
 import {
 	DEFAULT_IDLE_INTERVAL_MS,
 	DEFAULT_MIN_GAP_MS,
@@ -24,12 +33,15 @@ function fakeTarget(mode: string): FakeTarget {
 			if (force) this.forced += 1;
 			else this.unforced += 1;
 		},
+		renderNow(force?: boolean): void {
+			this.requestRender(force);
+		},
 	};
 }
 
 class FakeTerminal implements Terminal {
 	readonly columns = 20;
-	readonly rows = 2;
+	constructor(readonly rows = 2) {}
 	readonly kittyProtocolActive = false;
 	readonly writes: string[] = [];
 
@@ -151,9 +163,9 @@ test("decorate makes footer bytes change without changing visible contents", () 
 
 	const first = h.scheduler.decorate(source);
 	const samePhase = h.scheduler.decorate(source);
-	h.scheduler.requestRowRefresh();
+	h.scheduler.repairRows();
 	const second = h.scheduler.decorate(source);
-	h.scheduler.requestRowRefresh();
+	h.scheduler.repairRows();
 	const third = h.scheduler.decorate(source);
 	const empty = h.scheduler.decorate([""]);
 
@@ -185,7 +197,7 @@ test("decorated rows are re-emitted by Pi's fullscreen differential renderer", (
 		tui.renderNow();
 		const unchangedFrame = terminal.writes.join("");
 		terminal.writes.length = 0;
-		scheduler.requestRowRefresh();
+		scheduler.repairRows();
 		tui.renderNow();
 		const repairedFrame = terminal.writes.join("");
 
@@ -206,13 +218,13 @@ test("decorate is inert outside fullscreen mode", () => {
 	assert.equal(h.scheduler.decorate(source), source);
 });
 
-test("row refresh advances the marker and requests a normal render", () => {
+test("row repair advances the marker and draws a normal frame", () => {
 	const h = harness();
 	const target = fakeTarget("fullscreen");
 	h.scheduler.attach(target);
 	const before = h.scheduler.decorate(["status"]);
 
-	assert.equal(h.scheduler.requestRowRefresh(), true);
+	assert.equal(h.scheduler.repairRows(), true);
 	const after = h.scheduler.decorate(["status"]);
 	assert.notDeepEqual(before, after);
 	assert.equal(target.unforced, 1);
@@ -231,16 +243,16 @@ test("ordinary renders keep footer bytes stable between repair ticks", () => {
 	assert.equal(target.unforced, 0);
 });
 
-test("row refresh is a no-op in regular mode", () => {
+test("row repair is a no-op in regular mode", () => {
 	const h = harness();
 	const target = fakeTarget("regular");
 	h.scheduler.attach(target);
 
-	assert.equal(h.scheduler.requestRowRefresh(), false);
+	assert.equal(h.scheduler.repairRows(), false);
 	assert.equal(target.unforced, 0);
 });
 
-test("idle sweeps request targeted and full redraws without agent activity", () => {
+test("both sweeps repair without agent activity", () => {
 	const rowInterval = 1_000;
 	const fullInterval = 30_000;
 	const h = harness({ minGapMs: 0, rowRefreshIntervalMs: rowInterval, idleIntervalMs: fullInterval });
@@ -258,13 +270,13 @@ test("requests are no-ops before attach and after detach", () => {
 	const target = fakeTarget("fullscreen");
 
 	assert.equal(h.scheduler.request(), false);
-	assert.equal(h.scheduler.requestRowRefresh(), false);
+	assert.equal(h.scheduler.repairRows(), false);
 	h.scheduler.attach(target);
 	assert.equal(h.scheduler.request(), true);
-	assert.equal(h.scheduler.requestRowRefresh(), true);
+	assert.equal(h.scheduler.repairRows(), true);
 	h.scheduler.detach();
 	assert.equal(h.scheduler.request(), false);
-	assert.equal(h.scheduler.requestRowRefresh(), false);
+	assert.equal(h.scheduler.repairRows(), false);
 	assert.equal(target.forced, 1);
 	assert.equal(target.unforced, 1);
 });
@@ -299,4 +311,145 @@ test("defaults keep targeted repair prompt and forced redraws rare", () => {
 	assert.ok(DEFAULT_MIN_GAP_MS >= 1_000);
 	assert.ok(DEFAULT_IDLE_INTERVAL_MS >= DEFAULT_MIN_GAP_MS);
 	assert.ok(DEFAULT_IDLE_INTERVAL_MS > DEFAULT_ROW_REFRESH_INTERVAL_MS);
+});
+
+/** A transcript above the statusline in Pi's own fullscreen renderer, as Pi lays them out. */
+function fullscreenSession(t: TestContext) {
+	const h = harness({ minGapMs: 0 });
+	const terminal = new FakeTerminal(4);
+	const tui = new TuiAltScreen(terminal);
+	const status = { text: "session id" };
+	const footer: Component = {
+		render: () => h.scheduler.decorate([status.text]),
+		invalidate(): void {},
+	};
+	const transcript = new ScrollView(new Text(Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n"), 0, 0), {
+		follow: "end",
+		primary: true,
+	});
+	h.scheduler.attach(tui);
+	tui.setLayoutRoot(new VStack([{ component: transcript, basis: 0, grow: 1 }, footer]));
+	tui.start();
+	tui.renderNow();
+	t.after(() => {
+		h.scheduler.detach();
+		tui.stop({ preserveScreen: true });
+	});
+	/** What the sweeps of one minute write. */
+	const idleMinute = (): string[] => {
+		terminal.writes.length = 0;
+		for (let second = 1; second <= 60; second++) {
+			h.tick(DEFAULT_ROW_REFRESH_INTERVAL_MS);
+			if (second % 30 === 0) h.tick(DEFAULT_IDLE_INTERVAL_MS);
+		}
+		return [...terminal.writes];
+	};
+	return { tui, status, idleMinute };
+}
+
+const FOOTER_REPAINT = /\x1b\[4;1H\x1b\[2K/;
+const SCREEN_CLEAR = /\x1b\[2J/;
+
+function assertOneRepair(writes: string[]): void {
+	assert.equal(writes.length, 2);
+	assert.match(writes[0]!, FOOTER_REPAINT);
+	assert.doesNotMatch(writes[0]!, SCREEN_CLEAR);
+	assert.match(writes[1]!, FOOTER_REPAINT);
+	assert.match(writes[1]!, SCREEN_CLEAR);
+}
+
+test("an idle session gets one row repair and one full redraw, then no writes", (t) => {
+	const session = fullscreenSession(t);
+
+	assertOneRepair(session.idleMinute());
+	assert.deepEqual(session.idleMinute(), []);
+});
+
+test("each new frame is repaired once, also when it changed nothing on screen", (t) => {
+	const session = fullscreenSession(t);
+	session.idleMinute();
+
+	session.tui.renderNow();
+	assertOneRepair(session.idleMinute());
+	session.status.text = "other session";
+	session.tui.renderNow();
+	assertOneRepair(session.idleMinute());
+	assert.deepEqual(session.idleMinute(), []);
+});
+
+test("a frame that only scrolls is repaired although Pi does not lay out the footer", async (t) => {
+	const session = fullscreenSession(t);
+	session.idleMinute();
+	const before = session.tui.getScreenLines();
+
+	session.tui.scrollBy(-3);
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.notDeepEqual(session.tui.getScreenLines(), before);
+	assertOneRepair(session.idleMinute());
+	assert.deepEqual(session.idleMinute(), []);
+});
+
+test("a repair stays silent afterwards when Pi lays the footer out twice in a frame", () => {
+	const h = harness({ minGapMs: 0 });
+	const target = fakeTarget("fullscreen");
+	target.renderNow = (force) => {
+		target.requestRender(force);
+		h.scheduler.decorate(["status"]);
+		h.scheduler.decorate(["status"]);
+	};
+	h.scheduler.attach(target);
+
+	for (let i = 0; i < 5; i++) {
+		h.tick(DEFAULT_ROW_REFRESH_INTERVAL_MS);
+		h.tick(DEFAULT_IDLE_INTERVAL_MS);
+	}
+	assert.equal(target.unforced, 1);
+	assert.equal(target.forced, 1);
+});
+
+test("a session that draws all the time is repaired on every sweep", () => {
+	const h = harness({ minGapMs: 0 });
+	const target = fakeTarget("fullscreen");
+	h.scheduler.attach(target);
+
+	for (let i = 0; i < 5; i++) {
+		h.scheduler.decorate(["status"]);
+		h.tick(DEFAULT_ROW_REFRESH_INTERVAL_MS);
+		h.scheduler.decorate(["status"]);
+		h.tick(DEFAULT_IDLE_INTERVAL_MS);
+	}
+	assert.equal(target.unforced, 5);
+	assert.equal(target.forced, 5);
+});
+
+test("a throttled full redraw stays due", () => {
+	const h = harness({ minGapMs: 5_000 });
+	const target = fakeTarget("fullscreen");
+	h.scheduler.attach(target);
+
+	h.scheduler.request();
+	h.tick(DEFAULT_IDLE_INTERVAL_MS);
+	assert.equal(target.forced, 1);
+	h.advance(DEFAULT_IDLE_INTERVAL_MS);
+	h.tick(DEFAULT_IDLE_INTERVAL_MS);
+	assert.equal(target.forced, 2);
+});
+
+test("the sweeps write nothing in Pi's regular mode", (t) => {
+	const h = harness({ minGapMs: 0 });
+	const terminal = new FakeTerminal(4);
+	const tui = new TuiMainScreen(terminal);
+	h.scheduler.attach(tui);
+	tui.addChild({ render: () => h.scheduler.decorate(["status"]), invalidate(): void {} });
+	tui.start();
+	tui.renderNow();
+	t.after(() => {
+		h.scheduler.detach();
+		tui.stop({ preserveScreen: true });
+	});
+	terminal.writes.length = 0;
+
+	h.tick(DEFAULT_ROW_REFRESH_INTERVAL_MS);
+	h.tick(DEFAULT_IDLE_INTERVAL_MS);
+	assert.deepEqual(terminal.writes, []);
 });
