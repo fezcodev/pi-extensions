@@ -3,21 +3,20 @@
  *
  * WHY THIS EXISTS — read before changing it.
  *
- * Subagent children run headless (`ctx.hasUI === false`). They must never be
- * able to block waiting on a human, and they must never route a question up to
- * the supervisor. Stripping the tool from the active set is the mechanism that
- * enforces that: the LLM in a headless run never sees the tool, so it cannot
- * call it, so it cannot stall a background run forever.
+ * Subagent children must never be able to block waiting on a human, and they
+ * must never route a question up to the supervisor. Stripping the tool from the
+ * active set is the mechanism that enforces that: the LLM in a child never sees
+ * the tool, so it cannot call it, so it cannot stall a background run forever.
  *
  * Do NOT "improve" this into an escalation bridge. See
  * docs/specs/pi-ask-user-question.md §2 and §7 — no-subagent-escalation is an
  * explicit non-goal, not an oversight.
  *
- * Unlike @juicesharp/rpiv-ask-user-question there is no carve-out for
- * `ctx.mode === "rpc"`, because this package ships no RPC dialog fallback:
- * `hasUI` is the only signal and it is honest here.
+ * `ctx.hasUI` alone does not tell: it is true for every RPC session, both for
+ * one a person drives from a client such as T3 Code (rpc.ts asks there) and for
+ * a pi-agents child. See `canReachHuman`.
  *
- * The in-handler `!ctx.hasUI` guard in ask-user-question.ts stays as a
+ * The in-handler guard in ask-user-question.ts stays as a
  * one-turn backstop in case a future pi release snapshots the tool list before
  * `before_agent_start` runs.
  */
@@ -29,7 +28,18 @@ import { ASK_USER_AVAILABILITY_EVENT } from "./events.ts";
 import { TOOL_NAME } from "./tool/schema.ts";
 
 /**
- * Strip or restore the tool to match `ctx.hasUI`. Idempotent: when the tool is
+ * Whether this session may put questions to a person. A subagent child over RPC
+ * may not, and says so with `PI_SUBAGENT_CHILD=1` (set by pi-agents and
+ * pi-subagents). An unattended session keeps the tool, which refuses the call:
+ * without it, plan mode would ask the same host through its own question tool.
+ */
+export function canReachHuman(ctx: Pick<ExtensionContext, "hasUI" | "mode">, env: NodeJS.ProcessEnv = process.env): boolean {
+	if (!ctx.hasUI) return false;
+	return ctx.mode !== "rpc" || env.PI_SUBAGENT_CHILD !== "1";
+}
+
+/**
+ * Strip or restore the tool to match `canReachHuman`. Idempotent: when the tool is
  * already in the right state, the active set (and every sibling tool in it) is
  * left untouched.
  */
@@ -38,13 +48,14 @@ export function reconcileTool(
 	ctx: ExtensionContext,
 	ownSourcePath?: string,
 ): boolean {
+	const reachable = canReachHuman(ctx);
 	const active = pi.getActiveTools();
 	const present = active.includes(TOOL_NAME);
 	let wrote = false;
-	if (!ctx.hasUI && present) {
+	if (!reachable && present) {
 		pi.setActiveTools(active.filter((name) => name !== TOOL_NAME));
 		wrote = true;
-	} else if (ctx.hasUI && !present && ownsRegisteredTool(pi, ownSourcePath)) {
+	} else if (reachable && !present && ownsRegisteredTool(pi, ownSourcePath)) {
 		pi.setActiveTools([...active, TOOL_NAME]);
 		wrote = true;
 	}
@@ -54,7 +65,7 @@ export function reconcileTool(
 	// mode drops its own fallback on this signal, and a false positive would
 	// leave an interactive session with no question tool at all.
 	const available =
-		ctx.hasUI && (wrote ? pi.getActiveTools() : active).includes(TOOL_NAME);
+		reachable && (wrote ? pi.getActiveTools() : active).includes(TOOL_NAME);
 	pi.events?.emit(ASK_USER_AVAILABILITY_EVENT, { available });
 	return available;
 }

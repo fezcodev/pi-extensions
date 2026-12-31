@@ -260,6 +260,8 @@ export function buildChildEnv(
 		/** Allowlist, enforced on every call in the child, codemode's included. */
 		tools?: string[];
 		denyTools?: string[];
+		/** The parent runs under an RPC client, which is where the child's dialogs end up. */
+		parentRpc?: boolean;
 	},
 ): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...base };
@@ -278,6 +280,7 @@ export function buildChildEnv(
 		// The env contract pi-auto-permissions already reads for subagent children.
 		PI_SUBAGENT_CHILD: "1",
 		PI_SUBAGENT_RUN_ID: run.id,
+		PI_SUBAGENT_PARENT_MODE: run.parentRpc ? "rpc" : "tui",
 		// One deeper than this process: a pi started from a child's commands is a parent at depth 1, so its agents are at 2.
 		PI_SUBAGENT_DEPTH: String(subagentDepth(base.PI_SUBAGENT_DEPTH) + 1),
 	};
@@ -470,6 +473,7 @@ export class AgentManager {
 				loadContextFiles: definition.contextFiles,
 				tools: definition.tools,
 				denyTools: excludeTools,
+				parentRpc: this.deps.ctx()?.mode === "rpc",
 			}),
 		});
 		proc.onEvent = (event) => this.handleEvent(run, proc, event);

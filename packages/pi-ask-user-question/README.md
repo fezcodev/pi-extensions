@@ -114,6 +114,17 @@ is nothing left to scroll. Rendering in the document flow pushes the transcript
 up instead of covering it, so every line stays readable in the terminal's own
 scrollback while you answer.
 
+## In RPC clients
+
+An app that drives pi over RPC, such as [T3 Code](https://github.com/pingdotgg/t3code), cannot draw the dialog above. There the questionnaire is a row of plain dialogs, one question after another, and the model gets the same result:
+
+- **Single-select:** a list of `1. Label — description` rows, then `Type something.`. Clients that let you type in place of picking (T3 Code does) can send your text directly.
+- **Multi-select:** pick a row to check or uncheck it, then `Done`. Where you can type, `1, 3` or your own words answer at once.
+- **Previews** follow the question text.
+- **Dismissing** a dialog declines the rest and keeps the answers already given. Leaving the text field returns to the options.
+
+Two things need the terminal: going back to an earlier question, and a separate note on a choice. Over RPC, type the choice and the comment as your answer.
+
 ## No monkey patching
 
 Numbered options and Tab-to-comment come from `OptionSelector`, imported from
@@ -125,11 +136,21 @@ across the dialogs we own, and nothing to break when pi changes its internals.
 
 ## Subagents cannot use this tool
 
-Whenever `ctx.hasUI` is false — which is every headless subagent child — the
-tool is removed from the active tool set before the agent starts. A background
-run can therefore never block waiting on a human, and a child can never route a
-question up to its supervisor. This is intentional, not a limitation; see
-[`reconcile.ts`](./reconcile.ts).
+Where no person answers, the tool is removed from the active tool set before the
+agent starts, and a call that still reaches it returns an error at once:
+
+- in every session without a UI (`ctx.hasUI` is false);
+- in an RPC session with `PI_SUBAGENT_CHILD=1`, which `@hank-warren/pi-agents`
+  and pi-subagents set for a child.
+
+An RPC session with `PI_AUTO_PERMISSIONS_UNATTENDED=1`, whose host answers every
+dialog by itself, keeps the tool, but a call opens no dialog and returns an error.
+Without the tool, plan mode would ask the same host through its own question tool.
+
+A background run can therefore never block waiting on a human, and a child can
+never route a question up to its supervisor. This is intentional, not a
+limitation; see [`reconcile.ts`](./reconcile.ts). An RPC child started without
+that variable looks like any other RPC client and does get the tool.
 
 ## Events
 
@@ -148,7 +169,7 @@ pi.events.on("hank:ask-user:prompt", ({ id, questions }) => {
 
 An extension in the same pi process (a relay to a phone, say) can answer the
 open questionnaire by the `id` its prompt event carried. The terminal dialog
-stays live, the first answer wins, and the tool returns exactly what the same
+(or RPC dialog) stays live, the first answer wins, and the tool returns exactly what the same
 answer typed in the terminal would. One entry per question, in order:
 
 ```ts

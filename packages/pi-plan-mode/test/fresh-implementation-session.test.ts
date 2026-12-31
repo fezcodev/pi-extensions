@@ -116,11 +116,13 @@ test("automatic completion presents the ready menu without a model turn exactly 
 		const mock = createMockPi({ activeTools: ["read", "edit"] });
 		planMode(mock.pi, MISSING_SETTINGS);
 		let menuCount = 0;
+		let menuTitle = "";
 		const context = createMockContext({
 			mode: "rpc",
 			hasUI: true,
-			select: async () => {
+			select: async (title: string) => {
 				menuCount += 1;
+				menuTitle = title;
 				return "Stay in Plan mode";
 			},
 		});
@@ -131,6 +133,8 @@ test("automatic completion presents the ready menu without a model turn exactly 
 
 		assert.deepEqual(mock.sentUserMessages, []);
 		assert.equal(menuCount, 1);
+		assert.match(menuTitle, /To revise, choose Stay in Plan mode/);
+		assert.doesNotMatch(menuTitle, /just type feedback/, "text typed into an RPC client's menu is dropped");
 		await mock.events.get("agent_settled")?.[0]?.({}, context.ctx);
 		assert.equal(menuCount, 1);
 		assert.equal(mock.sentUserMessages.length, 0);

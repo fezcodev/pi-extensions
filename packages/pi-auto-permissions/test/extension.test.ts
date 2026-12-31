@@ -224,6 +224,8 @@ interface SetupOptions {
 	mode?: "tui" | "rpc";
 	/** `ctx.ui.select`, used for prompts in RPC mode. */
 	select?: (title: string, options: string[], opts?: { blockedKind?: string }) => Promise<string | undefined>;
+	/** `ctx.ui.confirm`, used for prompts an RPC client renders itself. */
+	confirm?: (title: string, message: string, opts?: { blockedKind?: string; signal?: AbortSignal }) => Promise<unknown>;
 	projectTrusted?: boolean;
 	/** Lines written to `<cwd>/.pi/trusted-ops`. */
 	trustedOps?: string[];
@@ -398,6 +400,7 @@ async function withExtension(options: SetupOptions, run: (harness: Harness) => P
 		mode: options.mode ?? "tui",
 		hasUI: options.hasUI ?? true,
 		...(options.select ? { select: options.select } : {}),
+		...(options.confirm ? { confirm: options.confirm } : {}),
 		models: [GUARDIAN_MODEL],
 		providers: { [GUARDIAN_MODEL.provider]: { id: GUARDIAN_MODEL.provider } },
 		isProjectTrusted: () => options.projectTrusted === true,
@@ -2092,10 +2095,10 @@ test("37b · with another extension adding instruction files through the prompt 
 		}));
 });
 
-test("38 · in RPC mode the approval prompt goes through ui.select, so a subagent's parent can render it", async () => {
+test("38 · a subagent under a terminal parent asks through ui.select, which the parent renders", async () => {
 	const titles: string[] = [];
 	const kinds: (string | undefined)[] = [];
-	await withExtension(
+	await asSubagentChild(() => withExtension(
 		{
 			rules: [GUARDED_RULE],
 			mode: "rpc",
@@ -2104,17 +2107,134 @@ test("38 · in RPC mode the approval prompt goes through ui.select, so a subagen
 				kinds.push(opts?.blockedKind);
 				return options.find((option) => option.startsWith("Allow"));
 			},
+			confirm: async () => assert.fail("the parent's dialog keeps the terminal's options"),
 			completeSimple: () => assistantResponse(verdictText("ask_user", "force push rewrites history")),
 		},
 		async (harness) => {
 			await harness.sessionStart();
+			assert.match((await harness.toolCall("git push --force origin main"))?.reason ?? "", /You are a subagent/u);
+			await harness.turnEnd();
 			assert.equal(await harness.toolCall("git push --force origin main"), undefined);
 			assert.equal(harness.customCalls, 0, "custom() renders nothing over RPC");
 			assert.equal(titles.length, 1);
 			assert.match(titles[0]!, /Git push — Auto Permissions needs approval/u);
 			assert.deepEqual(kinds, ["permission"], "select() would otherwise report a question");
 		},
+	));
+});
+
+test("38a · an RPC client gets the approval as a confirm with the whole command, and only true allows it", async () => {
+	const command = `git push --force origin main # ${"x".repeat(3000)}\n# *not* <b>markdown</b>`;
+	const asked: Array<{ title: string; message: string; kind?: string }> = [];
+	const replies: unknown[] = [true, false, undefined, "Allow", "yes", 1];
+	await withExtension(
+		{
+			rules: [GUARDED_RULE],
+			mode: "rpc",
+			config: { evaluationLog: { enabled: true } },
+			select: async () => assert.fail("a select is a question to the client, not an approval"),
+			confirm: async (title, message, opts) => {
+				asked.push({ title, message, kind: opts?.blockedKind });
+				return replies.shift();
+			},
+			completeSimple: ASK_SCRIPT,
+		},
+		async (harness) => {
+			await harness.sessionStart();
+			assert.equal(await harness.toolCall(command, "call-0"), undefined, "true allows");
+			for (let i = 1; replies.length > 0; i += 1) {
+				assert.deepEqual(await harness.toolCall(command, `call-${i}`), { block: true, reason: "Blocked by user" });
+			}
+			assert.equal(asked.length, 6);
+			assert.deepEqual(asked[0], {
+				title: "Git push — Auto Permissions needs approval",
+				message: `Guardian: force push rewrites history\n\n${command}`,
+				kind: "permission",
+			});
+		},
 	);
+});
+
+test("38b · an RPC approval that is aborted blocks the command and is not recorded as the user's decision", async () => {
+	const turn = new AbortController();
+	await withExtension(
+		{
+			rules: [GUARDED_RULE],
+			mode: "rpc",
+			signal: turn.signal,
+			// As pi does: an abort resolves the open confirm with false.
+			confirm: (_title, _message, opts) => new Promise((resolve) => {
+				opts!.signal!.addEventListener("abort", () => resolve(false), { once: true });
+				setImmediate(() => turn.abort());
+			}),
+			completeSimple: ASK_SCRIPT,
+		},
+		async (harness) => {
+			await harness.sessionStart();
+			assert.equal((await harness.toolCall("git push --force origin main"))?.block, true);
+			assert.deepEqual(harness.overrideEntries(), []);
+		},
+	);
+});
+
+test("38c · a subagent whose parent runs under an RPC client asks with a confirm too", async () => {
+	process.env.PI_SUBAGENT_PARENT_MODE = "rpc";
+	let asked = 0;
+	try {
+		await asSubagentChild(() => withExtension(
+			{
+				rules: [GUARDED_RULE],
+				mode: "rpc",
+				select: async () => assert.fail("the parent would pass a select on as a question"),
+				confirm: async () => { asked += 1; return true; },
+				completeSimple: ASK_SCRIPT,
+			},
+			async (harness) => {
+				await harness.sessionStart();
+				await harness.toolCall("git push --force origin main");
+				await harness.turnEnd();
+				assert.equal(await harness.toolCall("git push --force origin main"), undefined);
+				assert.equal(asked, 1);
+			},
+		));
+	} finally {
+		delete process.env.PI_SUBAGENT_PARENT_MODE;
+	}
+});
+
+test("38d · over RPC a dialog answer is not the user's authorization, since another agent may have given it", async () => {
+	const evidence = async (mode: "tui" | "rpc", mark: { rpc?: true } = {}) => {
+		let envelope = "";
+		await withExtension(
+			{ rules: [GUARDED_RULE], mode, config: { reviewEvidence: { userAnswerTools: ["ask_user_question"] } } },
+			async (harness) => {
+				await harness.sessionStart();
+				harness.contextEntries.push(
+					{ type: "message", id: "a", message: { role: "assistant", content: [{ type: "toolCall", id: "q", name: "ask_user_question", arguments: {} }] } },
+					{
+						type: "message",
+						id: "r",
+						message: {
+							role: "toolResult",
+							toolCallId: "q",
+							toolName: "ask_user_question",
+							isError: false,
+							content: [{ type: "text", text: "answered" }],
+							details: { cancelled: false, answers: [{ question: "Push?", answer: "Force-push main" }], ...mark },
+						},
+					},
+				);
+				await harness.toolCall("git push --force origin main");
+				envelope = harness.calls[0]!.envelope;
+			},
+		);
+		return envelope;
+	};
+	assert.match(await evidence("tui"), /USER \(dialog answer\): selected/u);
+	assert.doesNotMatch(await evidence("rpc"), /USER \(dialog answer\)/u);
+	assert.doesNotMatch(await evidence("tui", { rpc: true }), /USER \(dialog answer\)/u, "nor once the session is resumed in a terminal");
+	await asSubagentChild(async () =>
+		assert.match(await evidence("rpc"), /USER \(dialog answer\)/u, "a fork of a terminal session keeps the answers given there"));
 });
 
 test("39 · same-turn duplicates of a refused command stay refused; only a later turn reaches the human", async () => {
@@ -2461,7 +2581,7 @@ test("29 · with remoteAnswers on, a cancelled prompt closes without a choice, a
 			rules: [GUARDED_RULE],
 			config: { remoteAnswers: true },
 			mode: "rpc",
-			select: async () => "Block",
+			confirm: async () => false,
 			completeSimple: ASK_SCRIPT,
 		},
 		async (harness) => {

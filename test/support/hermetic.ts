@@ -54,6 +54,7 @@ const CLEARED_ENV = [
 	"PI_SUBAGENT_CHILD",
 	"PI_SUBAGENT_RUN_ID",
 	"PI_SUBAGENT_DEPTH",
+	"PI_SUBAGENT_PARENT_MODE",
 	// Auto Permissions: unattended sessions and who may approve in them.
 	"PI_AUTO_PERMISSIONS_UNATTENDED",
 	"PI_AUTO_PERMISSIONS_APPROVERS",

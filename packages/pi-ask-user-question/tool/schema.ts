@@ -130,6 +130,8 @@ export interface QuestionAnswer {
 export interface QuestionnaireResult {
 	answers: QuestionAnswer[];
 	cancelled: boolean;
+	/** Answered in an RPC client, where another agent may have answered. pi-auto-permissions does not count it as the user's authorization. */
+	rpc?: true;
 	/** Set only on infrastructure failures, never on a user decline. */
 	error?: "no_ui" | "no_custom_ui" | "invalid_params";
 }

@@ -23,6 +23,15 @@ export interface SubagentExecutionContext {
   branch?: string;
 }
 
+/**
+ * Whether an RPC prompt of this session ends up in a terminal: a subagent child
+ * whose parent shows its dialogs in Pi's own TUI. pi-agents sets
+ * `PI_SUBAGENT_PARENT_MODE=rpc` when the parent itself runs under an RPC client.
+ */
+export function promptsShowInTerminal(env: Record<string, string | undefined> = process.env): boolean {
+  return env.PI_SUBAGENT_CHILD === "1" && env.PI_SUBAGENT_PARENT_MODE !== "rpc";
+}
+
 export function detectSubagentContext(
   cwd: string,
   env: Record<string, string | undefined> = process.env,
