@@ -37,3 +37,10 @@ jobs:
         with:
           cliproxyapi-api-key: ${{ secrets.CLIPROXYAPI_API_KEY }}
           cliproxyapi-base-url: ${{ vars.CLIPROXYAPI_BASE_URL }}
+          # Read-only copies of the programs that this repository works with. The reviewers check in them how those programs behave.
+          # Public ones only, and no key here: this repository is public, and so are its reviews.
+          programs: |
+            earendil-works/pi@latest | pi, the coding agent that runs these extensions; documentation in packages/coding-agent/docs/, source in packages/*/src/ | README.md packages/coding-agent packages/agent packages/ai packages/tui
+            router-for-me/CLIProxyAPI@latest | CLIProxyAPI (CPA), the gateway that all model requests go through
+            herdrdev/herdr@latest | Herdr, the terminal multiplexer for agents
+            herdrdev/herdr-core@latest | Herdr Core (hc), the terminal server that the agents run in
